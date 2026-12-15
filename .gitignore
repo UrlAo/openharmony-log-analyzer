@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+.cache/
+.vscode/
+.env
+.env.*
+!.env.example
+logs/
+reports_live/
+reports_llm/
+Tool/
+harmony_sdk/
+hi3861_application/
+*.7z
+*.zip
+*.mp4

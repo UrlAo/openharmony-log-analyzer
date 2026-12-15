@@ -1,0 +1,2020 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AGRI-OPS · 温室集群日志智能分析控制台</title>
+<style>
+/* ═══════════════════════════════════════════════════════════════════════
+   设计方向：工业控制室 / 磷光终端
+   · 概念：不是通用 SaaS 仪表盘，而是"园区运维值班台"的一面状态墙
+   · 主色：磷光绿（数据显示色）＋ 琥珀（告警）＋ 赤红（故障）
+   · 字体：等宽驱动全部数字与日志；标题用窄体无衬线营造工业铭牌感
+   · 质感：极暗底 + 半透明面板 + 网格底纹 + 微弱扫描线，模拟监视器
+   ═══════════════════════════════════════════════════════════════════════ */
+
+:root{
+  --bg:        #07090a;
+  --bg-grid:   #0c1113;
+  --panel:     rgba(16,22,24,.72);
+  --panel-2:   rgba(22,30,33,.6);
+  --line:      rgba(120,200,170,.14);
+  --line-hard: rgba(120,200,170,.28);
+
+  --ink:       #cfe8dd;
+  --ink-dim:   #91aaa1;
+  --ink-faint: #829b91;
+
+  --phosphor:  #3ce68b;
+  --amber:     #ffb02e;
+  --crimson:   #ff4d4d;
+  --cyan:      #46c8d8;
+  --violet:    #9d7bff;
+
+  --mono: "JetBrains Mono","Cascadia Mono","SF Mono",Consolas,"Liberation Mono",monospace;
+  --disp: "Bahnschrift","DIN Alternate","Franklin Gothic Medium","Arial Narrow",sans-serif;
+  --left-col: 310px;
+  --right-col: 350px;
+  --splitter: 12px;
+}
+
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{
+  background:var(--bg); color:var(--ink);
+  font-family:var(--mono); font-size:14px; line-height:1.5;
+  overflow:hidden;
+  -webkit-font-smoothing:antialiased;
+}
+/* 网格底纹 + 扫描线，制造监视器质感 */
+body::before{
+  content:""; position:fixed; inset:0; pointer-events:none; z-index:0;
+  background-image:
+    linear-gradient(var(--bg-grid) 1px,transparent 1px),
+    linear-gradient(90deg,var(--bg-grid) 1px,transparent 1px);
+  background-size:44px 44px;
+}
+body::after{
+  content:""; position:fixed; inset:0; pointer-events:none; z-index:9999;
+  background:repeating-linear-gradient(0deg,rgba(0,0,0,.16) 0 1px,transparent 1px 3px);
+  mix-blend-mode:multiply; opacity:.22;
+}
+
+/* ── 布局 ───────────────────────────────────────────────────────────── */
+.shell{
+  position:relative; z-index:1;
+  height:100vh; display:grid;
+  grid-template-rows:auto minmax(0,1fr);
+  gap:10px; padding:12px;
+}
+
+/* ── 顶栏 ───────────────────────────────────────────────────────────── */
+.topbar{
+  display:flex; flex-wrap:wrap; align-items:center; gap:12px; min-width:0;
+  border:1px solid var(--line-hard); background:var(--panel);
+  padding:10px 16px; position:relative;
+}
+.topbar::before{ /* 铭牌左侧色条 */
+  content:""; position:absolute; left:0; top:0; bottom:0; width:3px;
+  background:linear-gradient(180deg,var(--phosphor),transparent);
+}
+.brand{display:flex; flex-direction:column; gap:1px}
+.brand h1{
+  font-family:var(--disp); font-size:20px; font-weight:700;
+  letter-spacing:.14em; text-transform:uppercase; color:var(--phosphor);
+  text-shadow:0 0 18px rgba(60,230,139,.35); line-height:1;
+}
+.brand .sub{font-size:11px; letter-spacing:.18em; color:var(--ink-faint); text-transform:uppercase}
+
+.live{
+  display:flex; align-items:center; gap:7px; margin-left:6px;
+  font-size:11px; letter-spacing:.14em; color:var(--phosphor);
+  border:1px solid rgba(60,230,139,.3); padding:3px 9px;
+}
+/* 回放模式：琥珀色 + 明确标注，避免误认为连着真机 */
+.live.replay{color:var(--amber); border-color:rgba(255,176,46,.42); background:rgba(255,176,46,.07)}
+.live.replay .dot{background:var(--amber); box-shadow:0 0 8px var(--amber)}
+/* 实时但离线：赤红 + 停止跳动 */
+.live.offline{color:var(--crimson); border-color:rgba(255,77,77,.45); background:rgba(255,77,77,.08)}
+.live.offline .dot{background:var(--crimson); box-shadow:0 0 8px var(--crimson); animation:none}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--phosphor);
+  box-shadow:0 0 8px var(--phosphor); animation:beat 1.6s ease-in-out infinite}
+@keyframes beat{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.75)}}
+
+/* 日志流面板标题旁的模式提示条：一眼看清是"回放"还是"实时" */
+.modechip{
+  font-size:10px; letter-spacing:.12em; padding:2px 7px; margin-left:8px;
+  border:1px solid var(--line); color:var(--ink-faint); white-space:nowrap;
+}
+.modechip.replay{color:var(--amber); border-color:rgba(255,176,46,.4); background:rgba(255,176,46,.06)}
+.modechip.live  {color:var(--phosphor); border-color:rgba(60,230,139,.34); background:rgba(60,230,139,.06)}
+.modechip.offline{color:var(--crimson); border-color:rgba(255,77,77,.42); background:rgba(255,77,77,.07)}
+
+/* 设备端模式徽标：纯真实数据（绿） / 故障注入中（琥珀，闪一下提示） */
+.devmode{
+  display:flex; align-items:center; gap:6px; margin-left:6px;
+  font-size:10px; letter-spacing:.14em; padding:3px 9px;
+  border:1px solid var(--line); color:var(--ink-faint); white-space:nowrap;
+}
+.devmode.real{color:var(--phosphor); border-color:rgba(60,230,139,.4); background:rgba(60,230,139,.07)}
+.devmode.inject{color:var(--amber); border-color:rgba(255,176,46,.45); background:rgba(255,176,46,.08)}
+.devmode.inject #devModeTxt::before{content:"⚡ "}
+.devmode.real   #devModeTxt::before{content:"✔ "}
+
+/* 新版后端告警通道状态：只显示就绪情况，不改变原有告警接口 */
+.alert-status{
+  display:flex; align-items:center; gap:6px; margin-left:6px;
+  font-size:10px; letter-spacing:.1em; padding:3px 9px;
+  border:1px solid var(--line); color:var(--ink-faint); white-space:nowrap;
+}
+.alert-status.ready{color:var(--phosphor);border-color:rgba(60,230,139,.4);background:rgba(60,230,139,.07)}
+.alert-status.warn{color:var(--amber);border-color:rgba(255,176,46,.45);background:rgba(255,176,46,.08)}
+.alert-status.off{color:var(--ink-faint)}
+.alert-status{cursor:pointer}
+.alert-status:hover{box-shadow:0 0 10px rgba(60,230,139,.18)}
+
+/* 设备选择器：切换后整块看板换视角 */
+.devsel{
+  display:flex; align-items:center; gap:6px; margin-left:10px;
+  border:1px solid var(--line); padding:2px 8px; background:var(--panel-2);
+}
+.devsel .lb{font-size:11px; letter-spacing:.14em; color:var(--ink-faint)}
+.devsel select{
+  background:transparent; border:none; color:var(--phosphor);
+  font-family:var(--mono); font-size:12px; font-weight:600;
+  outline:none; cursor:pointer; padding:2px 0;
+}
+.devsel select option{background:var(--panel); color:var(--ink)}
+.devsel.on{border-color:rgba(60,230,139,.45); background:rgba(60,230,139,.07)}
+
+/* 报告来源标注：真机 vs 模拟数据集，必须一眼可分 */.rep .src{
+  font-size:9px; letter-spacing:.1em; padding:1px 5px;
+  border:1px solid var(--line); white-space:nowrap;
+}
+.rep .src.live{color:var(--phosphor); border-color:rgba(60,230,139,.4); background:rgba(60,230,139,.07)}
+.rep .src.sim {color:var(--amber); border-color:rgba(255,176,46,.4); background:rgba(255,176,46,.07)}
+.btn.an{color:var(--cyan); border-color:rgba(70,200,216,.4); margin-left:6px}
+.btn.an:hover{background:rgba(70,200,216,.12)}
+.btn.an.busy{color:var(--amber); border-color:rgba(255,176,46,.45); cursor:progress}
+.btn.an:disabled{opacity:.75}
+.ai-toggle{display:inline-flex;align-items:center;gap:5px;margin-left:8px;color:var(--ink-dim);font-size:10px;white-space:nowrap;cursor:pointer}
+.ai-toggle input{accent-color:var(--violet)}
+.ai-toggle strong{color:var(--violet);font-weight:600}
+/* 重新连接：离线时才醒目，提示"这里能救" */
+.btn.rc{color:var(--ink-faint); border-color:var(--line)}
+.btn.rc:hover{color:var(--phosphor); border-color:rgba(60,230,139,.4); background:rgba(60,230,139,.08)}
+.btn.rc.need{color:var(--crimson); border-color:rgba(255,77,77,.5);
+  background:rgba(255,77,77,.1); animation:blink 1.2s step-end infinite}
+.btn.rc.busy{color:var(--amber); border-color:rgba(255,176,46,.45); cursor:progress}
+.anNote{
+  font-size:10px; color:var(--phosphor); padding:6px 8px; margin-bottom:6px;
+  border:1px dashed rgba(60,230,139,.35); background:rgba(60,230,139,.05);
+}
+
+.kpis{display:flex;flex-wrap:wrap;gap:0;margin-left:auto;align-items:stretch;min-width:0}
+.kpi{
+  padding:2px 16px; border-left:1px solid var(--line);
+  display:flex; flex-direction:column; gap:1px; min-width:96px;
+}
+.kpi:first-child{border-left:none}
+.kpi .k{font-size:10px; letter-spacing:.1em; color:var(--ink-faint); text-transform:uppercase}
+.kpi .v{font-size:20px; font-weight:600; line-height:1.15; color:var(--ink)}
+.kpi .v.g{color:var(--phosphor)} .kpi .v.a{color:var(--amber)} .kpi .v.c{color:var(--crimson)}
+.kpi .u{font-size:11px; color:var(--ink-faint); margin-left:2px}
+
+/* 顶部按两行组织，状态和统计各自保持对齐。 */
+.topbar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px 16px;padding:12px 16px}
+.topbar-main{grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;min-width:0}
+.topbar-main .brand{margin-right:12px}
+.topbar-main .live,.topbar-main .devmode,.topbar-main .alert-status,.topbar-main .devsel{margin-left:0;min-height:34px}
+.topbar-main .live{min-width:0;max-width:100%}
+.topbar-main #srcName{overflow-wrap:anywhere}
+.topbar-main .devsel{min-width:200px}
+.topbar-main .devsel select{min-width:0;max-width:100%}
+.kpis{grid-column:1;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));width:100%;margin:0;border-top:1px solid var(--line);padding-top:9px}
+.kpi{min-width:0;padding:2px 14px}
+.topbar-actions{grid-column:2;display:flex;align-items:center;gap:8px;border-top:1px solid var(--line);padding-top:9px}
+.topbar-actions .layout-reset{margin-left:0}
+@media (max-width:900px){
+  .topbar{grid-template-columns:minmax(0,1fr);padding:12px}
+  .topbar-main{grid-column:1}
+  .topbar-main .brand{flex-basis:100%}
+  .kpis{grid-column:1;grid-template-columns:repeat(3,minmax(0,1fr))}
+  .kpi{padding:6px 8px}
+  .topbar-actions{grid-column:1;border-top:0;padding-top:0;justify-content:flex-end}
+}
+
+/* ── 主工作区：三列可拖拽，每一列内部独立分配高度 ─────────────────── */
+.grid{
+  display:grid; gap:0; min-height:0; height:100%;
+  grid-template-columns:var(--left-col) var(--splitter) minmax(460px,1fr) var(--splitter) var(--right-col);
+}
+.column{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0;min-height:0}
+.left-column{grid-column:1; grid-template-rows:minmax(230px,.92fr) minmax(260px,1.08fr)}
+.center-column{grid-column:3; grid-template-rows:minmax(250px,.8fr) minmax(320px,1.2fr)}
+.right-column{grid-column:5; grid-template-rows:minmax(280px,1fr) minmax(240px,.82fr)}
+.splitter{
+  position:relative; min-height:0; cursor:col-resize; touch-action:none;
+  display:flex; justify-content:center; z-index:4;
+}
+.splitter::before{
+  content:""; width:1px; height:100%; background:var(--line); transition:all .16s ease;
+}
+.splitter::after{
+  content:""; position:absolute; top:50%; width:3px; height:42px; transform:translateY(-50%);
+  background:var(--ink-faint); box-shadow:0 -7px 0 var(--ink-faint),0 7px 0 var(--ink-faint); opacity:.65;
+}
+.splitter:hover::before,.splitter.dragging::before{width:2px;background:var(--phosphor);box-shadow:0 0 12px rgba(60,230,139,.55)}
+.splitter:hover::after,.splitter.dragging::after{background:var(--phosphor);box-shadow:0 -7px 0 var(--phosphor),0 7px 0 var(--phosphor)}
+.splitter.left{grid-column:2}.splitter.right{grid-column:4}
+.layout-reset{margin-left:10px; white-space:nowrap}
+.layout-reset:hover{color:var(--cyan); border-color:var(--cyan)}
+body.resizing{cursor:col-resize; user-select:none}
+
+/* 时间线在获得更高空间时真正扩展画布，不再留下黑色空区。 */
+.timeline .chart-wrap{padding:8px 10px 2px; flex:1 1 auto; min-height:150px; display:flex}
+.timeline .chart-wrap canvas{height:100%; min-height:140px}
+.timeline .legend{flex:0 0 auto}
+.timeline{cursor:pointer; transition:box-shadow .14s ease, background .14s ease}
+.timeline:hover{box-shadow:inset 0 0 0 1px rgba(60,230,139,.35); background:rgba(60,230,139,.025)}
+.timeline:focus-visible{outline:2px solid var(--phosphor); outline-offset:-2px}
+.fams{min-height:0}
+.faults{min-height:0}
+.zones{min-height:0}
+.reports{min-height:0}
+
+/* 告警详情抽屉：点击顶栏告警状态后在当前页面打开 */
+.alert-modal{position:fixed;inset:0;z-index:90;display:none;align-items:center;justify-content:center;padding:24px;background:rgba(0,0,0,.72)}
+.alert-modal.open{display:flex}
+.alert-sheet{width:min(860px,94vw);max-height:min(760px,88vh);display:flex;flex-direction:column;border:1px solid var(--line-hard);background:rgba(9,14,15,.98);box-shadow:0 18px 70px rgba(0,0,0,.6)}
+.alert-sheet>header{display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line);background:rgba(22,30,33,.8)}
+.alert-sheet h3{font-family:var(--disp);color:var(--phosphor);letter-spacing:.08em}
+.alert-sheet .alert-meta{font-size:11px;color:var(--ink-faint);margin-left:auto}
+.alert-sheet .body{overflow:auto;padding:14px}
+.alert-actions{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.alert-actions .btn{color:var(--cyan);border-color:rgba(70,200,216,.4)}
+.alert-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.alert-kpi{border:1px solid var(--line);padding:8px 10px;background:rgba(16,22,24,.7)}
+.alert-kpi .k{display:block;color:var(--ink-faint);font-size:10px}.alert-kpi .v{display:block;color:var(--phosphor);font-size:18px;margin-top:3px}
+.alert-item{border:1px solid var(--line);border-left:3px solid var(--amber);padding:10px 12px;margin:8px 0;background:rgba(22,30,33,.55)}
+.alert-item.p1,.alert-item.p0{border-left-color:var(--crimson)}
+.alert-item .head{display:flex;gap:9px;align-items:center}.alert-item .sev{color:var(--amber);font-weight:700}.alert-item.p1 .sev,.alert-item.p0 .sev{color:var(--crimson)}
+.alert-item .title{color:var(--ink);font-weight:700}.alert-item .time{margin-left:auto;color:var(--ink-faint);font-size:10px}.alert-item .summary{color:var(--ink-dim);margin-top:6px;line-height:1.55}.alert-item .detail{color:var(--ink-faint);font-size:10px;margin-top:6px}
+@media (max-width:620px){.alert-summary{grid-template-columns:repeat(2,minmax(0,1fr))}.alert-sheet .alert-meta{display:none}}
+
+/* 列变窄时收紧内容结构，而不是把字体压到难以阅读。 */
+.left-column,.right-column{container-type:inline-size}
+@container (max-width: 285px){
+  .fault{gap:6px;padding:7px 8px}.fault .nm{font-size:10px}
+  .fam{padding:6px}.fam .meta{font-size:8px}
+  .zcard{padding:7px}.zcard .zn{display:none}
+}
+@container (min-width: 390px){
+  .fault .nm{font-size:12px}.fam .nm{font-size:12px}
+  .zcard .zrow{font-size:12px}.zcard canvas{height:34px}
+}
+@media (max-width:1280px){
+  body{overflow:auto}
+  .shell{height:auto;min-height:100vh}
+  .grid{grid-template-columns:minmax(260px,.85fr) minmax(480px,1.45fr);gap:10px;height:auto}
+  .splitter{display:none}
+  .left-column{grid-column:1;grid-row:1;min-height:660px}
+  .center-column{grid-column:2;grid-row:1;min-height:660px}
+  .right-column{grid-column:1/-1;grid-row:2;grid-template-columns:1fr 1fr;grid-template-rows:minmax(280px,1fr)}
+}
+@media (max-width:900px){
+  .grid{grid-template-columns:minmax(0,1fr);gap:10px}
+  .topbar{padding:12px;gap:10px}.brand{flex:1 1 180px}.brand .sub{letter-spacing:.04em}
+  .kpis{width:100%;margin-left:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+  .kpi{min-width:0;padding:6px 8px}.devsel{max-width:100%}.devsel select{min-width:0;max-width:65vw}
+  .modechip{white-space:normal;margin-left:0}.toolbar input,.toolbar select{max-width:100%}
+  .reader .md{padding:16px}.env-range-head,.tl-range-head{flex-wrap:wrap}
+  .env-legend,.timeline-legend{flex-wrap:wrap;gap:8px}
+  .env-sheet,.timeline-sheet{min-height:0;max-height:94dvh;overflow:auto}
+  .env-body,.timeline-body{min-height:460px}.env-chart-labels{font-size:10px}
+  .left-column,.center-column,.right-column{grid-column:1;grid-row:auto;min-height:auto}
+  .left-column{grid-template-rows:minmax(250px,auto) minmax(260px,auto)}
+  .center-column{grid-template-rows:minmax(260px,auto) minmax(360px,auto)}
+  .right-column{grid-template-columns:1fr;grid-template-rows:minmax(280px,auto) minmax(240px,auto)}
+}
+
+/* 异常族卡片：把"反复出现的同一类异常"压成一条，一眼看出频次 */
+.fam{
+  display:grid; grid-template-columns:1fr auto; gap:2px 8px;
+  padding:6px 8px; border-left:2px solid var(--violet);
+  background:rgba(157,123,255,.05); margin-bottom:5px;
+}
+.fam .nm{font-size:12px; color:var(--ink); font-weight:600;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.fam .ct{font-size:14px; color:var(--violet); font-weight:700;
+  font-family:var(--mono); line-height:1}
+.fam .meta{grid-column:1/3; font-size:10px; color:var(--ink-faint);
+  font-family:var(--mono); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.fam .key{color:var(--violet); opacity:.75}
+
+.panel{
+  border:1px solid var(--line); background:var(--panel);
+  display:flex; flex-direction:column; min-height:0; position:relative;
+  backdrop-filter:blur(2px);
+}
+.panel > header{
+  display:flex; align-items:center; gap:8px;
+  padding:7px 11px; border-bottom:1px solid var(--line);
+  background:var(--panel-2); flex:0 0 auto;
+}
+.panel > header h2{
+  font-family:var(--disp); font-size:12px; font-weight:600;
+  letter-spacing:.2em; text-transform:uppercase; color:var(--ink-dim);
+}
+.panel > header .cnt{
+  margin-left:auto; font-size:11px; color:var(--ink-faint); letter-spacing:.06em;
+}
+.panel .body{overflow:auto; min-height:0; flex:1 1 auto}
+.panel .body::-webkit-scrollbar{width:9px;height:9px}
+.panel .body::-webkit-scrollbar-thumb{background:rgba(120,200,170,.2)}
+.panel .body::-webkit-scrollbar-track{background:transparent}
+
+/* ── 故障码列表 ─────────────────────────────────────────────────────── */
+.fault{
+  display:grid; grid-template-columns:auto 1fr auto; gap:9px; align-items:center;
+  padding:7px 11px; border-bottom:1px solid rgba(120,200,170,.07);
+  cursor:default; transition:background .12s;
+}
+.fault:hover{background:rgba(60,230,139,.05)}
+.fault .code{
+  font-size:11px; font-weight:600; letter-spacing:.04em; padding:1px 5px;
+  border:1px solid currentColor; color:var(--crimson); white-space:nowrap;
+}
+.fault.normal .code{color:var(--ink-faint)}
+.fault .nm{font-size:12px; color:var(--ink); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.fault.normal .nm{color:var(--ink-faint)}
+.fault .ct{
+  font-size:13px; font-weight:600; color:var(--phosphor); min-width:26px; text-align:right;
+}
+/* 次数条 */
+.fault .bar{
+  grid-column:1/-1; height:2px; background:rgba(120,200,170,.1); margin-top:-3px;
+}
+.fault .bar i{display:block; height:100%; background:var(--crimson); opacity:.55}
+.fault.normal .bar i{background:var(--ink-faint)}
+
+/* ── 图表 ───────────────────────────────────────────────────────────── */
+canvas{display:block; width:100%}
+.chart-wrap{position:relative; padding:8px 10px}
+.legend{display:flex; gap:14px; padding:0 11px 8px; font-size:11px; color:var(--ink-faint)}
+.legend i{display:inline-block;width:8px;height:2px;vertical-align:middle;margin-right:5px}
+
+/* 大棚卡片 */
+.zones .body{position:relative;min-height:220px;overflow:hidden}
+.zgrid{
+  position:absolute;inset:0;display:block;overflow-x:hidden;overflow-y:auto;
+  scroll-snap-type:y proximity;scrollbar-gutter:stable;overscroll-behavior:contain;
+  background:var(--panel);min-width:0;width:100%;
+}
+.zgrid::-webkit-scrollbar{width:9px}
+.zgrid::-webkit-scrollbar-thumb{background:rgba(120,200,170,.3)}
+.zcard{
+  height:100%;min-height:0;min-width:0;padding:14px 16px;
+  display:grid;grid-template-rows:auto minmax(0,1fr) repeat(3,auto);gap:12px;
+  background:var(--panel);scroll-snap-align:start;
+  cursor:pointer;transition:background .14s ease,box-shadow .14s ease;
+}
+.zchart-shell{min-width:0;min-height:0;overflow:hidden}
+.zchart-shell canvas{width:100%;height:100%;max-width:100%}
+.zcard .zn{display:block;white-space:normal;font-size:12px}
+.zcard .zrow{font-size:14px}
+.zcard .zrow span:first-child{font-size:13px}
+.zblank{height:100%;scroll-snap-align:start;background:var(--panel)}
+.zgrid>.empty{height:100%;display:grid;place-items:center;background:var(--panel)}
+.zcard:hover{background:rgba(60,230,139,.08); box-shadow:inset 0 0 0 1px rgba(60,230,139,.42)}
+.zcard:focus-visible{outline:2px solid var(--phosphor); outline-offset:-2px}
+.zcard .zh{display:flex; align-items:baseline; gap:6px}
+.zcard .zz{
+  font-family:var(--disp); font-size:16px; font-weight:700; color:var(--phosphor);
+  letter-spacing:.06em;
+}
+.zcard .zn{font-size:12px;color:var(--ink-dim);overflow-wrap:anywhere;min-width:0}
+.zcard .zrow{display:flex;justify-content:space-between;gap:12px;font-size:14px}
+.zcard .zrow span:first-child{color:var(--ink-dim);font-size:13px}
+
+
+/* ── 日志流（主角）──────────────────────────────────────────────────── */
+.stream .body{padding:0}
+.logline{
+  display:grid; grid-template-columns:132px 26px 54px 96px 1fr;
+  gap:9px; padding:3px 12px; font-size:12.5px; line-height:1.6;
+  border-left:2px solid transparent; white-space:nowrap;
+  animation:slidein .22s ease-out;
+}
+@keyframes slidein{from{opacity:0;transform:translateX(-6px)}to{opacity:1;transform:none}}
+.logline:hover{background:rgba(60,230,139,.06)}
+/* 状态行使用独立列，长标签不再挤进日志级别的固定窄列。 */
+.logline.status-line{
+  grid-template-columns:132px max-content minmax(0,1fr);min-width:0;
+  white-space:normal;align-items:start;color:var(--crimson);border-left-color:var(--crimson);
+}
+.status-line .lv{white-space:nowrap;text-align:left}
+.status-line .status-message{min-width:0;overflow-wrap:anywhere;line-height:1.7}
+@media(max-width:600px){
+  .logline.status-line{grid-template-columns:minmax(0,1fr);gap:4px}
+}
+.logline .t{color:var(--ink-faint)}
+.logline .lv{font-weight:700; text-align:center}
+.logline .dm{color:var(--cyan); opacity:.75; font-size:11px}
+.logline .tg{color:var(--ink-dim); font-size:11px; overflow:hidden; text-overflow:ellipsis}
+.logline .ms{color:var(--ink); overflow:hidden; text-overflow:ellipsis}
+
+.logline.lv-I{border-left-color:transparent}
+.logline.lv-W{border-left-color:var(--amber); background:rgba(255,176,46,.05)}
+.logline.lv-W .lv{color:var(--amber)}
+.logline.lv-E,.logline.lv-F{border-left-color:var(--crimson); background:rgba(255,77,77,.07)}
+.logline.lv-E .lv,.logline.lv-F .lv{color:var(--crimson)}
+.logline.lv-I .lv{color:var(--phosphor); opacity:.6}
+.logline.lv-D .lv{color:var(--ink-faint)}
+.logline .faultpill{
+  display:inline-block; font-size:9.5px; padding:0 4px; margin-right:5px;
+  border:1px solid var(--crimson); color:var(--crimson); vertical-align:1px;
+}
+.logline .kv{color:var(--phosphor); opacity:.85}
+.logline .zz{color:var(--violet); font-weight:600}
+
+/* 光标 */
+.caret{display:inline-block;width:7px;height:13px;background:var(--phosphor);
+  vertical-align:-2px;animation:blink 1.05s step-end infinite;margin-left:3px}
+@keyframes blink{0%,49%{opacity:1}50%,100%{opacity:0}}
+
+/* ── 工具条 ─────────────────────────────────────────────────────────── */
+.toolbar{
+  display:flex; gap:7px; padding:7px 11px; border-bottom:1px solid var(--line);
+  background:var(--panel-2); flex-wrap:wrap; align-items:center;
+}
+.toolbar input,.toolbar select{
+  background:rgba(7,9,10,.8); border:1px solid var(--line-hard); color:var(--ink);
+  font-family:var(--mono); font-size:12px; padding:4px 7px; outline:none;
+}
+.toolbar input:focus,.toolbar select:focus{border-color:var(--phosphor)}
+.toolbar input{width:150px}
+.btn{
+  background:transparent; border:1px solid var(--line-hard); color:var(--ink-dim);
+  font-family:var(--mono); font-size:11.5px; letter-spacing:.04em;
+  padding:4px 10px; cursor:pointer; transition:all .13s; text-transform:uppercase;
+}
+.btn:hover{border-color:var(--phosphor); color:var(--phosphor); background:rgba(60,230,139,.07)}
+.btn.on{background:var(--phosphor); color:#04120a; border-color:var(--phosphor); font-weight:700}
+
+/* ── 报告列表 ───────────────────────────────────────────────────────── */
+.rep{
+  padding:8px 11px; border-bottom:1px solid rgba(120,200,170,.07);
+  cursor:pointer; transition:background .12s;
+}
+.rep:hover{background:rgba(60,230,139,.06)}
+.rep.sel{background:rgba(60,230,139,.1); border-left:2px solid var(--phosphor)}
+.rep .rn{font-size:12px; color:var(--ink); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.rep .rm{font-size:10.5px; color:var(--ink-faint); margin-top:2px; display:flex; gap:8px}
+
+/* 报告阅读器（浮层） */
+.reader{
+  position:fixed; inset:0; z-index:9000; display:none;
+  background:rgba(4,6,7,.92); backdrop-filter:blur(3px);
+}
+.reader.open{display:flex; align-items:center; justify-content:center}
+.reader .sheet{
+  width:min(980px,92vw); height:88vh; display:flex; flex-direction:column;
+  border:1px solid var(--line-hard); background:#0a0f11;
+}
+.reader header{
+  display:flex; align-items:center; gap:10px; padding:9px 14px;
+  border-bottom:1px solid var(--line); background:var(--panel-2);
+}
+.reader header h3{font-family:var(--disp); font-size:12px; letter-spacing:.16em;
+  text-transform:uppercase; color:var(--phosphor)}
+.reader .md{overflow:auto; padding:24px 34px; font-family:var(--mono); font-size:12.5px; line-height:1.75}
+.reader .md h1{font-family:var(--disp); font-size:21px; color:var(--phosphor);
+  margin:0 0 16px; letter-spacing:.02em; border-bottom:1px solid var(--line); padding-bottom:10px}
+.reader .md h2{font-size:13px; color:var(--amber); margin:22px 0 8px; letter-spacing:.06em}
+.reader .md table{border-collapse:collapse; margin:10px 0; font-size:11.5px}
+.reader .md th,.reader .md td{border:1px solid var(--line); padding:4px 10px; text-align:left}
+.reader .md th{background:var(--panel-2); color:var(--ink-dim); font-weight:400}
+.reader .md pre{
+  background:#05080a; border:1px solid var(--line); border-left:2px solid var(--phosphor);
+  padding:11px 14px; overflow-x:auto; font-size:11px; color:var(--phosphor); line-height:1.7;
+}
+.reader .md code{background:rgba(60,230,139,.1); padding:1px 4px; color:var(--phosphor)}
+.reader .md pre code{background:none; padding:0}
+.reader .md blockquote{
+  border-left:2px solid var(--amber); padding:8px 14px; margin:12px 0;
+  background:rgba(255,176,46,.06); color:var(--amber); font-size:11.5px;
+}
+.reader .md strong{color:var(--ink)} .reader .md hr{border:none;border-top:1px solid var(--line);margin:18px 0}
+.reader .md ul,.reader .md ol{margin:8px 0 8px 22px}
+
+
+/* 报告生成结果与保存 */
+.report-dialog{position:fixed;inset:0;z-index:9100;display:none;align-items:center;justify-content:center;background:rgba(4,6,7,.78)}
+.report-dialog.open{display:flex}
+.report-dialog .report-box{width:min(560px,92vw);max-height:85vh;overflow:auto;background:#0c1315;border:1px solid var(--line-hard);box-shadow:0 18px 60px #000;padding:22px}
+.report-dialog header{display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--line);padding-bottom:12px}
+.report-dialog h3{color:var(--phosphor);font-size:18px;flex:1;margin:0}
+.report-dialog .report-message{font-size:15px;line-height:1.7;color:var(--ink);margin:18px 0;white-space:pre-wrap}
+.report-dialog .report-files{display:grid;gap:10px}
+.report-dialog .report-file{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px;border:1px solid var(--line);overflow-wrap:anywhere}
+.report-dialog .report-file span{min-width:0}
+.report-dialog .report-hint{color:var(--ink-dim);font-size:13px;line-height:1.6;margin-top:14px}
+
+/* 大棚详情：叠加在原页面之上的小窗口，不离开当前标签页。 */
+.env-modal{
+  position:fixed; inset:0; z-index:9100; display:none; align-items:center; justify-content:center;
+  padding:5vh 7vw; background:rgba(2,5,6,.64); backdrop-filter:blur(2px);
+}
+.env-modal.open{display:flex}
+.env-sheet{
+  width:min(1040px,82vw); height:min(680px,80vh); min-height:460px;
+  display:flex; flex-direction:column; border:1px solid var(--line-hard); background:#091012;
+  box-shadow:0 20px 70px rgba(0,0,0,.58);
+}
+.env-sheet header{
+  display:flex; align-items:center; gap:10px; padding:10px 14px;
+  border-bottom:1px solid var(--line); background:var(--panel-2); flex:0 0 auto;
+}
+.env-sheet header h3{font-family:var(--disp); font-size:16px; letter-spacing:.12em; color:var(--phosphor)}
+.env-sheet header .env-meta{font-size:11px; color:var(--ink-faint); margin-left:auto}
+.icon-btn{
+  width:30px; height:30px; border:1px solid var(--line-hard); background:transparent; color:var(--ink-dim);
+  font:22px/1 Arial,sans-serif; cursor:pointer;
+}
+.icon-btn:hover{color:var(--crimson); border-color:var(--crimson); background:rgba(255,77,77,.08)}
+.env-body{display:flex; flex:1 1 auto; min-height:0; flex-direction:column; padding:14px 16px 16px; gap:12px}
+.env-stats{display:grid; grid-template-columns:repeat(3,1fr); gap:10px; flex:0 0 auto}
+.env-stat{border:1px solid var(--line); background:rgba(16,22,24,.56); padding:8px 11px}
+.env-stat .k{display:block; color:var(--ink-faint); font-size:11px; margin-bottom:2px}
+.env-stat .v{font-size:20px; font-weight:600}.env-stat.temp .v{color:var(--amber)}
+.env-stat.humi .v{color:var(--cyan)}.env-stat.light .v{color:var(--phosphor)}
+.env-range-control{border:1px solid var(--line);background:rgba(16,22,24,.56);padding:9px 11px;flex:0 0 auto}
+.env-range-head{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:11px;color:var(--ink-faint);margin-bottom:7px}
+.env-range-head strong{font-weight:500;color:var(--ink)}
+.env-range-slider{position:relative;height:22px;margin:0 2px}
+.env-range-track,.env-range-fill{position:absolute;left:0;right:0;top:10px;height:3px;border-radius:0}
+.env-range-track{background:rgba(120,200,170,.18)}
+.env-range-fill{left:0;right:auto;background:var(--cyan);box-shadow:0 0 8px rgba(70,200,216,.4)}
+.env-range-slider input[type=range]{
+  -webkit-appearance:none;appearance:none;position:absolute;z-index:2;left:0;top:0;width:100%;height:22px;
+  margin:0;background:transparent;pointer-events:none;outline:none;
+}
+.env-range-slider input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;appearance:none;width:13px;height:13px;border:2px solid #061015;background:var(--cyan);
+  box-shadow:0 0 0 1px rgba(70,200,216,.7),0 0 10px rgba(70,200,216,.4);cursor:ew-resize;pointer-events:auto;
+}
+.env-range-slider input[type=range]::-moz-range-thumb{width:11px;height:11px;border:2px solid #061015;border-radius:0;background:var(--cyan);cursor:ew-resize;pointer-events:auto}
+.env-range-slider input[type=range]::-webkit-slider-runnable-track{height:3px;background:transparent}
+.env-range-help{font-size:10px;color:var(--ink-faint);margin-top:3px}
+.env-chart-labels{display:flex; justify-content:space-between; color:var(--ink-faint); font-size:11px; flex:0 0 auto}
+.env-chart-labels .temp{color:var(--amber)}.env-chart-labels .humi{color:var(--cyan)}
+.env-chart-shell{position:relative; flex:1 1 auto; min-height:220px; border:1px solid var(--line); background:rgba(4,8,9,.46)}
+.env-chart-shell canvas{width:100%; height:100%; display:block}
+.env-legend{display:flex; gap:18px; color:var(--ink-dim); font-size:11px; flex:0 0 auto}
+.env-legend i{display:inline-block; width:14px; height:2px; margin-right:5px; vertical-align:middle}
+
+/* 日志密度详情：同页浮层，显示更宽的时间轴与每段精确计数。 */
+.timeline-modal{
+  position:fixed; inset:0; z-index:9100; display:none; align-items:center; justify-content:center;
+  padding:5vh 7vw; background:rgba(2,5,6,.64); backdrop-filter:blur(2px);
+}
+.timeline-modal.open{display:flex}
+.timeline-sheet{
+  width:min(1120px,86vw); height:min(690px,81vh); min-height:470px;
+  display:flex; flex-direction:column; border:1px solid var(--line-hard); background:#091012;
+  box-shadow:0 20px 70px rgba(0,0,0,.58);
+}
+.timeline-sheet header{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line);background:var(--panel-2)}
+.timeline-sheet header h3{font-family:var(--disp);font-size:16px;letter-spacing:.12em;color:var(--phosphor)}
+.timeline-sheet header .tl-meta{font-size:11px;color:var(--ink-faint);margin-left:auto}
+.timeline-body{display:flex;flex:1 1 auto;min-height:0;flex-direction:column;padding:14px 16px 16px;gap:12px}
+.timeline-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;flex:0 0 auto}
+.timeline-stat{border:1px solid var(--line);background:rgba(16,22,24,.56);padding:8px 11px}
+.timeline-stat .k{display:block;color:var(--ink-faint);font-size:11px;margin-bottom:2px}
+.timeline-stat .v{font-size:20px;font-weight:600}.timeline-stat.info .v{color:var(--phosphor)}
+.timeline-stat.warn .v{color:var(--amber)}.timeline-stat.error .v{color:var(--crimson)}
+.tl-range-control{border:1px solid var(--line);background:rgba(16,22,24,.56);padding:9px 11px;flex:0 0 auto}
+.tl-range-head{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:11px;color:var(--ink-faint);margin-bottom:7px}
+.tl-range-head strong{font-weight:500;color:var(--ink)}
+.tl-range-slider{position:relative;height:22px;margin:0 2px}
+.tl-range-track,.tl-range-fill{position:absolute;left:0;right:0;top:10px;height:3px;border-radius:0}
+.tl-range-track{background:rgba(120,200,170,.18)}
+.tl-range-fill{left:0;right:auto;background:var(--phosphor);box-shadow:0 0 8px rgba(60,230,139,.4)}
+.tl-range-slider input[type=range]{
+  -webkit-appearance:none;appearance:none;position:absolute;z-index:2;left:0;top:0;width:100%;height:22px;
+  margin:0;background:transparent;pointer-events:none;outline:none;
+}
+.tl-range-slider input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;appearance:none;width:13px;height:13px;border:2px solid #06120a;background:var(--phosphor);
+  box-shadow:0 0 0 1px rgba(60,230,139,.7),0 0 10px rgba(60,230,139,.4);cursor:ew-resize;pointer-events:auto;
+}
+.tl-range-slider input[type=range]::-moz-range-thumb{width:11px;height:11px;border:2px solid #06120a;border-radius:0;background:var(--phosphor);cursor:ew-resize;pointer-events:auto}
+.tl-range-slider input[type=range]::-webkit-slider-runnable-track{height:3px;background:transparent}
+.tl-range-help{font-size:10px;color:var(--ink-faint);margin-top:3px}
+.timeline-axis-labels{display:flex;justify-content:space-between;color:var(--ink-faint);font-size:11px;flex:0 0 auto}
+.timeline-chart-shell{position:relative;flex:1 1 auto;min-height:230px;border:1px solid var(--line);background:rgba(4,8,9,.46)}
+.timeline-chart-shell canvas{width:100%;height:100%;display:block}
+.tl-tooltip{
+  display:none;position:absolute;z-index:2;pointer-events:none;padding:6px 8px;
+  border:1px solid var(--line-hard);background:#0b1214;color:var(--ink);font-size:11px;line-height:1.55;
+  box-shadow:0 5px 18px rgba(0,0,0,.35);white-space:nowrap;
+}
+.timeline-legend{display:flex;gap:18px;color:var(--ink-dim);font-size:11px;flex:0 0 auto}
+.timeline-legend i{display:inline-block;width:14px;height:2px;margin-right:5px;vertical-align:middle}
+@media (max-width:900px){
+  .env-modal{padding:3vh 3vw}.env-sheet{width:94vw;height:86vh;min-height:420px}
+  .env-stats{gap:6px}.env-stat{padding:7px}.env-stat .v{font-size:17px}
+  .env-sheet header h3{font-size:14px}.env-sheet header .env-meta{display:none}
+  .timeline-modal{padding:3vh 3vw}.timeline-sheet{width:94vw;height:86vh;min-height:420px}
+  .timeline-stats{gap:6px}.timeline-stat{padding:7px}.timeline-stat .v{font-size:17px}
+  .timeline-sheet header h3{font-size:14px}.timeline-sheet header .tl-meta{display:none}
+}
+
+.panel{min-width:0}.chart-wrap{min-width:0;overflow:hidden}.chart-wrap canvas{min-width:0;max-width:100%}
+.panel>header{min-width:0;flex-wrap:wrap}.panel header h2{flex-shrink:0}
+.panel .body{min-width:0}.logline{min-width:660px}.zgrid{min-width:0;width:100%}
+.status-note{grid-column:1/-1;padding:8px 12px;border:1px solid var(--line-hard);color:var(--amber);font-size:12px;overflow-wrap:anywhere}
+.status-note[hidden]{display:none}.shell:has(.status-note:not([hidden])){grid-template-rows:auto auto minmax(0,1fr)}
+.env-range-head,.tl-range-head{gap:8px;flex-wrap:wrap}.range-follow{font-size:11px;white-space:nowrap}.range-follow input{accent-color:var(--phosphor)}
+@media (min-width:1281px) and (max-height:850px){
+  body{overflow:auto}.shell{height:auto;min-height:100vh}.grid{height:700px}
+}
+/* 空态 / 载入 */
+.empty{padding:28px 16px; text-align:center; color:var(--ink-faint); font-size:11px}
+.boot{
+  position:fixed; inset:0; z-index:9998; background:var(--bg);
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px;
+}
+.boot.hide{display:none}
+.boot .t{font-family:var(--disp); font-size:26px; letter-spacing:.3em; color:var(--phosphor);
+  text-shadow:0 0 24px rgba(60,230,139,.4)}
+.boot .s{font-size:11px; color:var(--ink-faint); letter-spacing:.16em}
+</style>
+</head>
+<body>
+
+<!-- 启动画面 -->
+<div class="boot" id="boot">
+  <div class="t">AGRI-OPS</div>
+  <div class="s" id="bootMsg">正在连接日志分析服务…</div>
+</div>
+
+<div class="shell">
+
+  <!-- ══ 顶栏 ══ -->
+  <div class="topbar">
+    <div class="topbar-main">
+    <div class="brand">
+      <h1>AGRI-OPS</h1>
+      <div class="sub">OpenHarmony 温室集群 · 日志智能聚合分析</div>
+    </div>
+    <div class="live" id="modeBadge"><span class="dot"></span><span id="srcName">SOURCE</span></div>
+    <!-- 设备端模式：读固件发的 AgriMode 日志。演示时"到底开没开注入"必须三处一致：
+         板载 OLED 显示、日志里有 AgriMode 行、看板这里也显示 -->
+    <div class="devmode" id="devMode" title="设备端当前的运行模式（来自固件的 AgriMode 日志）。按板子上的 KEY 按键切换。">
+      <span id="devModeTxt">设备模式 –</span>
+    </div>
+    <div class="alert-status" id="alertStatus" title="新版后端告警通道状态">
+      <span id="alertStatusTxt">告警状态 –</span>
+    </div>
+    <!-- 设备选择器：整块看板聚焦到一个棚（真实运维的视角） -->
+    <div class="devsel" title="选择要分析的设备。选中某个棚后，窗口/时间线/异常族/报告都只由这个棚的日志算出，异常判定不会被别的棚的正常日志摊薄。">
+      <span class="lb">设备</span>
+      <select id="devSel"><option value="">全部设备</option></select>
+    </div>
+    </div>
+    <div class="kpis">
+      <div class="kpi"><span class="k">日志行数</span><span class="v g" id="kLines">–</span></div>
+      <div class="kpi"><span class="k">解析率</span><span class="v g" id="kParse">–<span class="u">%</span></span></div>
+      <div class="kpi"><span class="k">时间跨度</span><span class="v" id="kDur">–</span></div>
+      <div class="kpi"><span class="k">异常窗口</span><span class="v c" id="kAnom">–</span></div>
+      <div class="kpi"><span class="k">异常族</span><span class="v a" id="kFam">–</span></div>
+      <div class="kpi"><span class="k">最长行</span><span class="v a" id="kLine">–<span class="u">B</span></span></div>
+    </div>
+    <div class="topbar-actions">
+    <button class="btn sound-toggle on" id="soundToggle" type="button" aria-pressed="true" title="开启或关闭界面提示音">🔊 声音开</button>
+    <button class="btn layout-reset" id="layoutReset" title="恢复默认三栏宽度">复位布局</button>
+    </div>
+  </div>
+
+  <div id="panelStatus" class="status-note" role="status" hidden></div>
+  <!-- ══ 主网格 ══ -->
+  <div class="grid" id="workspaceGrid">
+
+    <!-- 左列：故障与异常聚合 -->
+    <div class="column left-column">
+
+      <!-- 故障码 -->
+      <section class="panel faults">
+        <header><h2>故障码分布</h2><span class="cnt" id="faultCnt"></span></header>
+        <div class="body" id="faultList"><div class="empty">加载中…</div></div>
+      </section>
+
+      <!-- 异常族聚合（智能聚合的可见结果）-->
+      <section class="panel fams">
+        <header>
+          <h2>异常族聚合</h2>
+          <span class="cnt" id="famCnt"></span>
+        </header>
+        <div class="body" id="famList"><div class="empty">加载中…</div></div>
+      </section>
+    </div>
+
+    <div class="splitter left" data-split="left" role="separator" aria-label="调整左侧面板宽度" aria-orientation="vertical" tabindex="0"></div>
+
+    <!-- 中列：把可用高度给时间线和日志流，不再出现大块闲置区域 -->
+    <div class="column center-column">
+
+      <!-- 时间线 -->
+      <section class="panel timeline" id="timelinePanel" role="button" tabindex="0" title="点击查看详细日志密度时间线">
+        <header><h2>日志密度时间线</h2><span class="cnt" id="tlHint">按秒聚合</span></header>
+        <div class="chart-wrap"><canvas id="tlCanvas" height="150"></canvas></div>
+        <div class="legend">
+          <span><i style="background:var(--phosphor)"></i>INFO</span>
+          <span><i style="background:var(--amber)"></i>WARN</span>
+          <span><i style="background:var(--crimson)"></i>ERROR</span>
+          <span style="margin-left:auto;color:var(--ink-faint)" id="tlRange"></span>
+        </div>
+      </section>
+
+      <!-- 日志流（主角）-->
+      <section class="panel stream">
+        <header>
+          <h2 id="streamTitle">日志流</h2>
+          <span class="modechip" id="streamMode"></span>
+          <span class="cnt" id="streamCnt"></span>
+        </header>
+        <div class="toolbar">
+          <button class="btn on" data-lv="">全部</button>
+          <button class="btn" data-lv="W">≥WARN</button>
+          <button class="btn" data-lv="E">ERROR</button>
+          <select id="fZone"><option value="">全部设备</option></select>
+          <select id="fTag"><option value="">全部模块</option></select>
+          <input id="fQ" placeholder="正则 / 关键词…">
+          <button class="btn" id="btnClr" title="仅清除当前显示，继续接收新日志">清空</button>
+          <button class="btn on" id="btnFollow" aria-pressed="true">跟随最新</button>
+          <button class="btn rc" id="btnReconnect" style="margin-left:auto">重新连接</button>
+        </div>
+        <div class="body" id="stream"><div class="empty">加载中…</div></div>
+      </section>
+    </div>
+
+    <div class="splitter right" data-split="right" role="separator" aria-label="调整右侧面板宽度" aria-orientation="vertical" tabindex="0"></div>
+
+    <!-- 右列：设备环境与报告 -->
+    <div class="column right-column">
+
+      <!-- 大棚环境 -->
+      <section class="panel zones">
+        <header><h2>大棚环境</h2><span class="cnt" id="zoneCnt">等待设备数据</span></header>
+        <div class="body"><div class="zgrid" id="zoneGrid"></div></div>
+      </section>
+
+      <!-- 报告 -->
+      <section class="panel reports">
+        <header>
+          <h2>根因报告</h2>
+          <span class="cnt" id="repCnt"></span>
+          <label class="ai-toggle" title="开启后尝试使用 LLM 生成摘要和根因；没有 API Key 时自动降级到规则引擎"><input id="aiAnalyzeToggle" type="checkbox" checked><strong>AI分析</strong></label>
+          <button class="btn an" id="btnAnalyze">生成根因报告</button>
+        </header>
+        <div class="body" id="repList"><div class="empty">加载中…</div></div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<!-- 新版后端告警详情：读取 /api/alerts，不改变原有日志接口 -->
+<div class="alert-modal" id="alertModal" aria-hidden="true">
+  <section class="alert-sheet" role="dialog" aria-modal="true" aria-labelledby="alertTitle">
+    <header><h3 id="alertTitle">告警中心</h3><span class="alert-meta" id="alertMeta"></span><button class="icon-btn" id="alertClose" type="button" title="关闭告警中心" aria-label="关闭告警中心">&times;</button></header>
+    <div class="body" id="alertBody"><div class="empty">加载告警记录…</div></div>
+  </section>
+</div>
+
+<!-- 报告生成状态 -->
+<div class="report-dialog" id="reportDialog" aria-hidden="true">
+  <section class="report-box" role="dialog" aria-modal="true" aria-labelledby="reportDialogTitle">
+    <header><h3 id="reportDialogTitle">生成根因报告</h3><button class="icon-btn" id="reportDialogClose" type="button" aria-label="关闭">&times;</button></header>
+    <div class="report-message" id="reportDialogMessage" role="status" aria-live="polite"></div>
+    <div class="report-files" id="reportDialogFiles"></div>
+    <div class="report-hint" id="reportDialogHint"></div>
+  </section>
+</div>
+
+<!-- 报告阅读器 -->
+<div class="reader" id="reader">
+  <div class="sheet">
+    <header>
+      <h3 id="readerTitle">REPORT</h3>
+      <button class="btn" id="readerClose" style="margin-left:auto">关闭 ESC</button>
+    </header>
+    <div class="md" id="readerBody"></div>
+  </div>
+</div>
+
+<!-- 大棚环境详情：在当前页面上方显示，不跳转新标签页 -->
+<div class="env-modal" id="envModal" aria-hidden="true">
+  <section class="env-sheet" role="dialog" aria-modal="true" aria-labelledby="envTitle">
+    <header>
+      <h3 id="envTitle">大棚环境趋势</h3>
+      <span class="env-meta" id="envMeta"></span>
+      <button class="icon-btn" id="envClose" type="button" title="关闭环境详情" aria-label="关闭环境详情">&times;</button>
+    </header>
+    <div class="env-body">
+      <div class="env-stats">
+        <div class="env-stat temp"><span class="k">区间末温度</span><span class="v" id="envTemp">–</span></div>
+        <div class="env-stat humi"><span class="k">区间末湿度</span><span class="v" id="envHumi">–</span></div>
+        <div class="env-stat light"><span class="k">区间末光照</span><span class="v" id="envLight">–</span></div>
+      </div>
+      <div class="env-range-control">
+        <div class="env-range-head"><span>显示时间范围</span><strong id="envRangeLabel">–</strong><label class="range-follow"><input id="envFollow" type="checkbox" checked> 跟随最新</label></div>
+        <div class="env-range-slider">
+          <div class="env-range-track"></div><div class="env-range-fill" id="envRangeFill"></div>
+          <input id="envRangeStart" type="range" min="0" max="0" value="0" step="1" aria-label="环境时间范围起点">
+          <input id="envRangeEnd" type="range" min="0" max="0" value="0" step="1" aria-label="环境时间范围终点">
+        </div>
+        <div class="env-range-help">拖动左右滑块，查看所选时间段内的温湿变化</div>
+      </div>
+      <div class="env-chart-labels"><span class="temp">左轴：温度 (°C)</span><span>横轴：采样时间</span><span class="humi">右轴：湿度 (%)</span></div>
+      <div class="env-chart-shell"><canvas id="envChart"></canvas></div>
+      <div class="env-legend"><span><i style="background:var(--amber)"></i>温度</span><span><i style="background:var(--cyan)"></i>湿度</span><span id="envSamples"></span></div>
+    </div>
+  </section>
+</div>
+
+<!-- 日志密度详情：在当前页面上方显示，不跳转新标签页 -->
+<div class="timeline-modal" id="timelineModal" aria-hidden="true">
+  <section class="timeline-sheet" role="dialog" aria-modal="true" aria-labelledby="timelineTitle">
+    <header>
+      <h3 id="timelineTitle">日志密度时间线</h3>
+      <span class="tl-meta" id="timelineMeta"></span>
+      <button class="icon-btn" id="timelineClose" type="button" title="关闭时间线详情" aria-label="关闭时间线详情">&times;</button>
+    </header>
+    <div class="timeline-body">
+      <div class="timeline-stats">
+        <div class="timeline-stat info"><span class="k">INFO 总数</span><span class="v" id="tlInfoTotal">–</span></div>
+        <div class="timeline-stat warn"><span class="k">WARN 总数</span><span class="v" id="tlWarnTotal">–</span></div>
+        <div class="timeline-stat error"><span class="k">ERROR 总数</span><span class="v" id="tlErrorTotal">–</span></div>
+      </div>
+      <div class="tl-range-control">
+        <div class="tl-range-head"><span>显示时间范围</span><strong id="tlRangeLabel">–</strong><label class="range-follow"><input id="tlFollow" type="checkbox" checked> 跟随最新</label></div>
+        <div class="tl-range-slider">
+          <div class="tl-range-track"></div><div class="tl-range-fill" id="tlRangeFill"></div>
+          <input id="tlRangeStart" type="range" min="0" max="0" value="0" step="1" aria-label="时间范围起点">
+          <input id="tlRangeEnd" type="range" min="0" max="0" value="0" step="1" aria-label="时间范围终点">
+        </div>
+        <div class="tl-range-help">拖动左右滑块，动态缩放当前详情图显示的时间段</div>
+      </div>
+      <div class="timeline-axis-labels"><span>纵轴：每个时间段的日志数</span><span>横轴：日志时间</span></div>
+      <div class="timeline-chart-shell">
+        <canvas id="timelineDetailCanvas"></canvas>
+        <div class="tl-tooltip" id="tlTooltip"></div>
+      </div>
+      <div class="timeline-legend"><span><i style="background:var(--phosphor)"></i>INFO</span><span><i style="background:var(--amber)"></i>WARN</span><span><i style="background:var(--crimson)"></i>ERROR</span><span id="tlDetailHint"></span></div>
+    </div>
+  </section>
+</div>
+
+<script>
+/* ═════════════════════════════════════════════════════════════════════════
+   前端逻辑：纯原生 JS，无框架、无 CDN（保证答辩现场离线可用）
+   ═════════════════════════════════════════════════════════════════════════ */
+const $ = (s)=>document.querySelector(s);
+const api = async (p)=>{
+  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),12000);
+  try{const r=await fetch(p,{signal:controller.signal});if(!r.ok)throw new Error('HTTP '+r.status);return await r.json();}
+  finally{clearTimeout(timeout);}
+};
+
+const COLOR = {I:'#3ce68b', W:'#ffb02e', E:'#ff4d4d', F:'#ff4d4d', D:'#6f8a82'};
+const state = { records:[], playing:false, timer:null, cursor:0,
+                filter:{level:'',zone:'',tag:'',q:''},
+                mode:'replay', liveCursor:0, liveEpoch:null, liveTimer:null,
+                liveSource:'', isSim:false, panelTimer:null,
+                zone:'',            /* ← 当前聚焦的设备（'' = 全部） */
+                repAll:null, envZone:'', envData:null, envStart:0, envEnd:null,
+                timeline:[], timelineHover:-1,
+                timelineStart:0, timelineEnd:null, timelineFollow:true, envFollow:true,
+                lastZones:{},zoneSig:null,followLogs:true,streamVersion:0,
+                 panelVersion:0,panelBusy:false,analyzeBusy:false,replayCleared:false,
+                 soundEnabled:true, audioCtx:null, lastAlertKey:'', useLLM:true };
+
+/* ── 页面提示音 ────────────────────────────────────────────────────────
+   使用浏览器内置 Web Audio API 生成短提示音，不新增音频文件和后端接口。
+   第一次点击大棚/时间线时属于用户手势，可以解除浏览器的自动播放限制；
+   后续收到 ERROR/FATAL 日志时播放告警音。声音开关只保存在当前页面。 */
+function audioContext(){
+  if(!state.soundEnabled) return null;
+  const C=window.AudioContext||window.webkitAudioContext;
+  if(!C) return null;
+  if(!state.audioCtx) state.audioCtx=new C();
+  if(state.audioCtx.state==='suspended') state.audioCtx.resume().catch(()=>{});
+  return state.audioCtx;
+}
+function tone(freq,duration,offset=0,volume=.045,type='sine'){
+  const ctx=audioContext(); if(!ctx) return;
+  const now=ctx.currentTime+offset, osc=ctx.createOscillator(), gain=ctx.createGain();
+  osc.type=type; osc.frequency.setValueAtTime(freq,now);
+  gain.gain.setValueAtTime(.0001,now);
+  gain.gain.exponentialRampToValueAtTime(volume,now+.012);
+  gain.gain.exponentialRampToValueAtTime(.0001,now+duration);
+  osc.connect(gain);gain.connect(ctx.destination);osc.start(now);osc.stop(now+duration+.02);
+}
+function playUiSound(kind='open'){
+  if(!state.soundEnabled) return;
+  if(kind==='alert'){
+    tone(740,.12,0,.065,'square'); tone(520,.16,.14,.055,'square');
+  }else{
+    tone(660,.08,0,.04,'sine'); tone(880,.11,.09,.035,'sine');
+  }
+}
+function setSoundEnabled(on){
+  state.soundEnabled=!!on;
+  const b=$('#soundToggle'); if(!b)return;
+  b.classList.toggle('on',state.soundEnabled); b.setAttribute('aria-pressed',String(state.soundEnabled));
+  b.textContent=state.soundEnabled?'🔊 声音开':'🔇 声音关';
+  if(state.soundEnabled) playUiSound('open');
+}
+
+/* 给所有派生接口带上当前设备范围。
+   整块看板共用这一个 scope：切了设备之后，KPI/时间线/异常族/报告/日志流
+   全都只反映这个棚，异常判定不会被别的棚的正常日志摊薄。 */
+function ZQ(path){
+  if(!state.zone) return path;
+  return path + (path.indexOf('?') >= 0 ? '&' : '?') + 'zone=' + state.zone;
+}
+
+/* HTML 转义：日志原文和错误信息都可能带 < > &，直接插进 innerHTML 会破坏结构 */
+function escHtml(s){
+  return String(s == null ? '' : s)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+/* 模式徽标的统一文案（在线/离线两态，避免各处拼字符串拼歪） */
+function liveLabel(online){
+  const who = state.isSim ? '模拟器' : (state.liveSource || '设备');
+  return online ? ('实时 · ' + who) : ('离线 · ' + who + '已停');
+}
+function metaIsSimulator(meta){
+  return !!(meta && (
+    meta.sim === true ||
+    (meta.live && meta.live.sim === true) ||
+    meta.live_source === 'simulator' ||
+    meta.data_source === '模拟器' ||
+    String(meta.data_source || '').includes('模拟') ||
+    (meta.live && meta.live.source === 'simulator')
+  ));
+}
+function renderAlertStatus(alerts){
+  const box=$('#alertStatus'), txt=$('#alertStatusTxt');
+  if(!box || !txt) return;
+  if(!alerts){box.className='alert-status off';txt.textContent='告警状态 未提供';return;}
+  const channels=(alerts.channels||[]).filter(Boolean);
+  const ready=channels.length>0 && alerts.enabled!==false;
+  const problems=[];
+  if(alerts.email_problem) problems.push('邮件未配置');
+  if(alerts.last_error) problems.push('最近发送失败');
+  box.className='alert-status '+(ready && !problems.length?'ready':ready?'warn':'off');
+  txt.textContent=ready
+    ? ('告警 '+(problems.length?'部分就绪':'已就绪')+' · '+channels.join('/'))
+    : '告警 未启用';
+  box.title=alerts.describe || '新版后端告警通道状态';
+}
+function updateAIHint(){
+  const toggle=$('#aiAnalyzeToggle'), btn=$('#btnAnalyze');
+  if(!toggle||!btn)return;
+  toggle.title=toggle.checked
+    ? '开启后尝试使用 LLM；没有 API Key 或网络不可用时自动降级到规则引擎'
+    : '关闭后只使用本地规则引擎，不调用 LLM';
+}
+function alertEsc(v){return escHtml(v==null?'':v);}
+function renderAlertCenter(data){
+  const status=data?.status||{}, items=Array.isArray(data?.items)?data.items:[], body=$('#alertBody');
+  if(!body)return;
+  const channels=(status.channels||[]).join(' / ')||'无';
+  const sent=Number(status.sent||0), failed=Number(status.failed||0), skipped=Object.values(status.skipped||{}).reduce((n,v)=>n+Number(v||0),0);
+  $('#alertMeta').textContent=status.describe||('通道 '+channels);
+  body.innerHTML=`<div class="alert-actions"><button class="btn" id="alertTestFile" type="button">测试文件通道</button><button class="btn" id="alertTestEmail" type="button">测试邮箱通道</button><span class="alert-meta" id="alertTestResult"></span></div><div class="alert-summary">
+    <div class="alert-kpi"><span class="k">通道</span><span class="v">${alertEsc(channels)}</span></div>
+    <div class="alert-kpi"><span class="k">已发送</span><span class="v">${sent}</span></div>
+    <div class="alert-kpi"><span class="k">失败</span><span class="v">${failed}</span></div>
+    <div class="alert-kpi"><span class="k">策略跳过</span><span class="v">${skipped}</span></div>
+  </div>` + (items.length ? items.map(a=>{
+    const sev=String(a.severity||'P3').toLowerCase();
+    const channels=(a.channels||[]).join('/')||'未发送';
+    return `<article class="alert-item ${sev}"><div class="head"><span class="sev">${alertEsc(a.severity||'P3')}</span><span class="title">${alertEsc(a.title||'未命名告警')}</span><span class="time">${alertEsc(a.created_at||'')}</span></div><div class="summary">${alertEsc(a.summary||'')}</div><div class="detail">设备：${alertEsc(a.device_name||a.device||'—')}　窗口：${alertEsc(a.window_id||'—')}　通道：${alertEsc(channels)}${a.skip_reason?'　原因：'+alertEsc(a.skip_reason):''}</div></article>`;
+  }).join('') : '<div class="empty">暂无告警记录。实时模式检测到异常并生成告警后，会显示在这里。</div>');
+  $('#alertTestFile').onclick=()=>testAlertChannel('file');
+  $('#alertTestEmail').onclick=()=>testAlertChannel('email');
+}
+async function testAlertChannel(channel){
+  const out=$('#alertTestResult'), buttons=document.querySelectorAll('#alertBody .alert-actions .btn');
+  buttons.forEach(b=>b.disabled=true); if(out)out.textContent='测试中…';
+  try{
+    const r=await api('/api/alerts/test?channel='+encodeURIComponent(channel)+'&force=1');
+    const result=(r.channels||[]).find(x=>x.channel===channel);
+    if(out)out.textContent=(result&&result.ok&&!result.skipped?'测试成功：':'测试未通过：')+(result?.detail||r.reason||'请查看后端返回');
+  }catch(e){if(out)out.textContent='测试失败：'+e.message;}
+  finally{buttons.forEach(b=>b.disabled=false);}
+}
+async function openAlertCenter(){
+  $('#alertModal').classList.add('open');$('#alertModal').setAttribute('aria-hidden','false');
+  $('#alertBody').innerHTML='<div class="empty">加载告警记录…</div>';
+  try{renderAlertCenter(await api('/api/alerts?limit=50'));}catch(e){$('#alertBody').innerHTML='<div class="empty">告警接口暂时不可用：'+alertEsc(e.message)+'</div>';}
+}
+function closeAlertCenter(){$('#alertModal').classList.remove('open');$('#alertModal').setAttribute('aria-hidden','true');}
+/* 日志流标题旁的模式提示条 */
+function setStreamChip(kind, text){
+  const c = $('#streamMode');
+  if(!c) return;
+  c.className = 'modechip ' + kind;
+  c.textContent = text;
+}
+
+/* ── 小工具 ─────────────────────────────────────────────────────────── */
+function fmtDur(s){
+  s = Math.round(s);
+  if(s < 60) return s + 's';
+  if(s < 3600) return Math.floor(s/60) + 'm' + String(s%60).padStart(2,'0') + 's';
+  return Math.floor(s/3600) + 'h' + String(Math.floor(s%3600/60)).padStart(2,'0') + 'm';
+}
+function fmtTs(t){
+  if(t==null) return '------.------';
+  const i = Math.floor(t), f = Math.round((t-i)*1e6);
+  return String(i).padStart(6,'0') + '.' + String(f).padStart(6,'0');
+}
+/* 极简 Markdown → HTML（够用即可，不引库） */
+function md2html(md){
+  const esc = (s)=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const lines = md.split('\n'); let out=[], inPre=false, inUl=false, inTbl=false;
+  for(let raw of lines){
+    const l = raw.replace(/\r$/,'');
+    if(l.trim().startsWith('```')){
+      if(!inPre){ out.push('<pre><code>'); inPre=true; } else { out.push('</code></pre>'); inPre=false; }
+      continue;
+    }
+    if(inPre){ out.push(esc(l)); continue; }
+    if(/^\s*\|/.test(l)){
+      const cells = l.split('|').slice(1,-1).map(c=>c.trim());
+      if(cells.every(c=>/^:?-+:?$/.test(c))) continue;
+      if(!inTbl){ out.push('<table>'); inTbl=true; }
+      const tag = out[out.length-1]==='<table>' ? 'th' : 'td';
+      out.push('<tr>'+cells.map(c=>`<${tag}>${inline(c)}</${tag}>`).join('')+'</tr>');
+      continue;
+    } else if(inTbl){ out.push('</table>'); inTbl=false; }
+    if(/^###\s+/.test(l)) { out.push('<h3>'+inline(l.replace(/^###\s+/,''))+'</h3>'); continue; }
+    if(/^##\s+/.test(l))  { out.push('<h2>'+inline(l.replace(/^##\s+/,''))+'</h2>'); continue; }
+    if(/^#\s+/.test(l))   { out.push('<h1>'+inline(l.replace(/^#\s+/,''))+'</h1>'); continue; }
+    if(/^&gt;\s?/.test(esc(l))||/^>\s?/.test(l)){ out.push('<blockquote>'+inline(l.replace(/^>\s?/,''))+'</blockquote>'); continue; }
+    if(/^---+$/.test(l.trim())){ out.push('<hr>'); continue; }
+    if(/^\s*[-*]\s+/.test(l)){
+      if(!inUl){ out.push('<ul>'); inUl=true; }
+      out.push('<li>'+inline(l.replace(/^\s*[-*]\s+/,''))+'</li>'); continue;
+    } else if(inUl){ out.push('</ul>'); inUl=false; }
+    if(l.trim()===''){ out.push(''); continue; }
+    out.push('<p>'+inline(l)+'</p>');
+  }
+  if(inTbl) out.push('</table>');
+  if(inUl) out.push('</ul>');
+  function inline(s){
+    return esc(s)
+      .replace(/`([^`]+)`/g,'<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>')
+      .replace(/&lt;(sub|sup)&gt;/g,'<$1>');
+  }
+  return out.join('\n').replace(/<sub>/g,'<sub style="color:#44544f;font-size:10px">');
+}
+
+function panelStatus(message=''){
+  $('#panelStatus').textContent=message;$('#panelStatus').hidden=!message;
+}
+function renderDeviceOptions(summary,zones){
+  const ids=(summary.zones||[]).filter(z=>z.zone && z.zone!=='-');
+  const selected=state.zone,sel=$('#devSel');
+  const options='<option value="">全部设备（'+ids.length+' 个）</option>'+ids.map(d=>
+    `<option value="${escHtml(d.zone)}">${escHtml(d.zone)} · ${escHtml(zones[d.zone]?.name||'设备')}（${d.count}）</option>`).join('');
+  if(sel.innerHTML!==options){sel.innerHTML=options;sel.value=selected;}
+}
+function renderSnapshot(meta,summary,tl,zones,fams){
+  // 实时模式尚无记录时，不展示接口残留的回放统计。
+  const empty=state.mode==='live' && meta.records===0;
+  if(empty){summary={...summary,faults:[],zones:[],tags:[]};tl=[];zones={};fams=[];}
+  state.liveSource=meta.live?.source||state.liveSource;state.isSim=metaIsSimulator(meta);
+  renderAlertStatus(meta.alerts);
+  renderDeviceMode(meta.device_mode);
+  $('#kLines').textContent=meta.records.toLocaleString();
+  $('#kParse').innerHTML=empty?'–':meta.parse_rate+'<span class="u">%</span>';
+  $('#kDur').textContent=fmtDur(meta.duration_s);
+  $('#kAnom').textContent=empty?'0 / 0':meta.anomaly_windows+' / '+meta.windows;
+  $('#kLine').innerHTML=empty?'–':meta.longest_line+'<span class="u">B</span>';
+  renderFaults(summary);renderFamilies(fams);renderTimeline(tl);renderZones(zones);fillFilters(summary);
+  if(!state.zone)renderDeviceOptions(summary,zones);
+  panelStatus(empty?'尚未收到实时日志，异常统计暂不展示。请检查开发板连接。':'');
+}
+async function refreshPanels(){
+  const version=++state.panelVersion;
+  try{
+    const [meta,summary,tl,zones,fams]=await Promise.all([
+      api(ZQ('/api/meta')),api(ZQ('/api/summary')),api(ZQ('/api/timeline')),api(ZQ('/api/zones')),api(ZQ('/api/families'))]);
+    if(version!==state.panelVersion)return;
+    renderSnapshot(meta,summary,tl,zones,fams);
+  }catch(e){if(version===state.panelVersion)panelStatus('面板更新失败，当前内容可能已过期；连接恢复后会自动更新。');}
+}
+
+/* ── 启动流程 ───────────────────────────────────────────────────────── */
+(async function boot(){
+  try{
+    const meta = await api(ZQ('/api/meta'));
+    state.mode = meta.mode || 'replay';
+
+    /* ── 模式标识：回放/实时一眼可辨，避免误认为连着真机 ── */
+    const badge = $('#modeBadge');
+    state.liveSource = (meta.live && meta.live.source) || '';
+    state.isSim = metaIsSimulator(meta);
+    if(state.mode === 'live'){
+      badge.classList.remove('replay');
+      $('#srcName').textContent = liveLabel(true);
+      badge.title = '实时模式：数据直接来自' + (state.isSim ? '模拟器进程' : '串口 ' + state.liveSource)
+                  + '。\n数据源一停（关板子 / 拔线），这里会在 6 秒内变成红色 OFFLINE。';
+      setStreamChip('live', '实时 · ' + (state.isSim ? '模拟器进程' : '串口 ' + state.liveSource));
+    }else{
+      badge.classList.add('replay');
+      $('#srcName').textContent = '回放 · ' + meta.log_path.split('/').pop();
+      badge.title = '当前是【回放模式】：循环播放静态日志文件，与开发板是否连接无关。\n'
+                  + '要看实时数据请用 --live（真机串口）或 --live-sim（模拟器）';
+      setStreamChip('replay',
+        '回放中 · 循环播放 ' + meta.log_path.split('/').pop() + ' —— 与开发板是否通电/连接【无关】');
+    }
+
+    const [summary,tl,zones,reports,fams]=await Promise.all([
+      api(ZQ('/api/summary')),api(ZQ('/api/timeline')),api(ZQ('/api/zones')),api('/api/reports'),api(ZQ('/api/families'))]);
+    renderSnapshot(meta,summary,tl,zones,fams);renderReports(reports);
+
+    // 预载日志（仅回放模式需要）
+    if(state.mode !== 'live'){
+      const first = await api('/api/logs?limit=2000');
+      state.records = first.items;
+      state.cursor = 0;
+    }
+
+    $('#boot').classList.add('hide');
+    if(state.mode === 'live'){ startLive(); } else { startPlayback(); }
+  }catch(e){
+    $('#bootMsg').textContent = '❌ 加载失败：' + e.message;
+  }
+})();
+
+/* ── 实时模式：轮询增量接口；板子停了立即显示离线 ───────────────────── */
+function startLive(){
+  const stream = $('#stream');
+  stream.innerHTML = '';
+  stream.insertAdjacentHTML('beforeend',
+    '<div class="empty" id="liveWait">等待数据源…（窗口满 60s 后才会出现异常判定）</div>');
+  let offline = false;
+  let lastErr = '';
+  let polling=false;
+
+  /* 日志流：800ms 增量拉取 */
+  const poll = async ()=>{
+    if(polling)return;polling=true;const version=state.streamVersion;
+    try{
+      const d = await api('/api/live/logs?since=' + state.liveCursor);
+      if(version!==state.streamVersion)return;
+      // 兼容现有后端的数据流世代号；重连后清除上一轮日志。
+      if(d.reset || (state.liveEpoch !== null && d.epoch !== undefined && d.epoch !== state.liveEpoch)
+          || (typeof d.next === 'number' && d.next < state.liveCursor)){
+        stream.innerHTML = '';
+        lastErr = '';
+      }
+      if(d.epoch !== undefined) state.liveEpoch = d.epoch;
+      state.liveCursor = d.next;
+
+      const badge = $('#modeBadge');
+      badge.classList.toggle('offline',!d.online);
+      $('#srcName').textContent=liveLabel(d.online);
+      if(d.online){
+        offline=false;setStreamChip('live','实时 · '+(state.isSim?'模拟器进程':'串口 '+state.liveSource));
+        if(!rcBusy)setRcState('','重新连接');
+      }else{
+        setStreamChip('offline','数据源已断开 —— 日志流停止增长');
+        if(!rcBusy)setRcState('need','重新连接');
+        if(!offline)setTimeout(()=>{if(offline)forceReconnect(true);},3000);
+        offline=true;
+      }
+      /* 离线原因直接写在流里，省得还要去翻接口 */
+      if(!d.online && d.error && lastErr !== d.error){
+        lastErr = d.error;
+        stream.insertAdjacentHTML('beforeend',
+          `<div class="logline status-line">
+             <span class="t">${'------.------'}</span><span class="lv E">OFFLINE</span>
+             <span class="status-message">${escHtml(d.error)}</span></div>`);
+      }
+
+      const wait = $('#liveWait');
+      if(wait && d.items.length) wait.remove();
+
+      d.items.forEach(r=>{
+        if((r.level==='E'||r.level==='F') && r.raw){
+          const alertKey=String(r.ts)+'|'+r.raw;
+          if(alertKey!==state.lastAlertKey){ state.lastAlertKey=alertKey; playUiSound('alert'); }
+        }
+        if(!logMatches(r)) return;
+        stream.insertAdjacentHTML('beforeend', logLineHTML(r));
+      });
+      while(stream.querySelectorAll('.logline').length > 400) stream.removeChild(stream.firstChild);
+      if(d.items.length && state.followLogs)stream.scrollTop=stream.scrollHeight;
+      $('#streamCnt').textContent = state.liveCursor + ' 行（实时）';
+    }catch(e){
+      $('#modeBadge').classList.add('offline');
+      $('#srcName').textContent = '离线 · 看板连接断开';
+      setStreamChip('offline', '与看板后端的连接已断开');
+    }finally{polling=false;}
+  };
+  poll();
+  state.liveTimer = setInterval(poll, 800);
+
+  /* 面板：3s 刷新一次汇总/时间线/分区（服务端有 2s 节流，不会算重）
+     —— 实时模式下这几块不刷新的话，永远停在启动那一刻的空数据上。 */
+  state.panelTimer=setInterval(async()=>{
+    if(state.panelBusy)return;state.panelBusy=true;
+    try{await refreshPanels();}finally{state.panelBusy=false;}
+  },3000);
+}
+
+/* ── 过滤器选项：可重复调用（实时模式下分区/标签会陆续出现）────────── */
+function fillFilters(summary){
+  for(const [id,key,field,label] of [['#fZone','zones','zone','全部设备'],['#fTag','tags','tag','全部模块']]){
+    const el=$(id),active=state.filter[field];
+    const entries=(summary[key]||[]).filter(item=>item[field] && (field!=='zone'||item[field]!=='-'));
+    let options='<option value="">'+label+'</option>'+entries.map(item=>`<option value="${escHtml(item[field])}">${escHtml(item[field])} (${item.count})</option>`).join('');
+    if(active && !entries.some(item=>item[field]===active))options+=`<option value="${escHtml(active)}">${escHtml(active)}（当前无数据）</option>`;
+    if(el.innerHTML!==options){el.innerHTML=options;el.value=active;}
+  }
+}
+
+/* ── 异常族聚合 ─────────────────────────────────────────────────────── */
+function renderFamilies(list){
+  const box = $('#famList');
+  const famKpi = $('#kFam');
+  if(famKpi) famKpi.textContent = list.length ? list.length : '0';
+  $('#famCnt').textContent = list.length ? (list.length + ' 族') : '';
+  if(!list.length){
+    box.innerHTML = '<div class="empty">暂未发现异常族</div>';
+    return;
+  }
+  box.innerHTML = list.map(f=>`
+    <div class="fam" title="指纹 ${f.key}&#10;窗口 ${f.windows.join(', ')}">
+      <span class="nm">${f.label}</span>
+      <span class="ct">×${f.count}</span>
+      <span class="meta">${f.span} ｜ ${f.zones.length?f.zones.join('/'):'全局'} ｜ E${f.err}/W${f.warn}
+        ｜ <span class="key">${f.key}</span></span>
+    </div>`).join('');
+}
+
+/* ── 故障码 ─────────────────────────────────────────────────────────── */
+function renderFaults(s){
+  const box = $('#faultList');
+  const max = Math.max(1, ...s.faults.map(f=>f.count));
+  $('#faultCnt').textContent = s.faults.length + ' 种';
+  if(!s.faults.length){ box.innerHTML = '<div class="empty">未发现故障码</div>'; return; }
+  box.innerHTML = s.faults.map(f=>`
+    <div class="fault ${f.normal?'normal':''}">
+      <span class="code">${f.tag}</span>
+      <span class="nm" title="${f.name}">${f.name}${f.normal?' · 正常事件':''}</span>
+      <span class="ct">${f.count}</span>
+      <div class="bar"><i style="width:${Math.round(f.count/max*100)}%"></i></div>
+    </div>`).join('');
+}
+
+/* ── 时间线（自绘 Canvas）───────────────────────────────────────────── */
+function renderTimeline(tl){
+  state.timeline=tl;
+  const cv = $('#tlCanvas'), box = cv.parentElement;
+  const dpr = window.devicePixelRatio || 1;
+  const W = Math.max(180, box.clientWidth - 20);
+  const H = Math.max(150, box.clientHeight - 10);
+  cv.width = W*dpr; cv.height = H*dpr; cv.style.height = H+'px';
+  const g = cv.getContext('2d'); g.scale(dpr,dpr);
+  g.clearRect(0,0,W,H);
+  if(!tl.length){$('#tlRange').textContent='等待日志数据';closeTimelineDetail();return;}
+
+  const padL=34, padB=16, padT=8;
+  const plotW = W-padL-4, plotH = H-padT-padB;
+  const maxV = Math.max(1, ...tl.map(d=>d.I+d.W+d.E));
+  const x = i => padL + (i/(tl.length-1||1))*plotW;
+  const y = v => padT + plotH - (v/maxV)*plotH;
+
+  // 网格
+  g.strokeStyle='rgba(120,200,170,.1)'; g.lineWidth=1;
+  for(let i=0;i<=4;i++){ const yy=padT+plotH*i/4;
+    g.beginPath(); g.moveTo(padL,yy); g.lineTo(W-4,yy); g.stroke();
+    g.fillStyle='#91aaa1'; g.font='11px monospace'; g.textAlign='right';
+    g.fillText(Math.round(maxV*(1-i/4)), padL-6, yy+3);
+  }
+  // 堆叠面积：ERROR(底) → WARN → INFO
+  const stack = (key, color, base)=>{
+    g.beginPath(); g.moveTo(x(0), y(base[0]));
+    tl.forEach((d,i)=> g.lineTo(x(i), y(base[i]+d[key])));
+    for(let i=tl.length-1;i>=0;i--) g.lineTo(x(i), y(base[i]));
+    g.closePath(); g.fillStyle=color; g.fill();
+  };
+  const b0 = tl.map(()=>0);
+  const bI = tl.map(d=>d.I);                  // INFO 在下
+  const bIW = tl.map((d,i)=>d.I+d.W);
+  stack('I','rgba(60,230,139,.55)', b0);
+  stack('W','rgba(255,176,46,.7)', bI);
+  stack('E','rgba(255,77,77,.85)', bIW);
+
+  // 时间刻度
+  g.fillStyle='#91aaa1'; g.font='11px monospace'; g.textAlign='center';
+  [0, Math.floor(tl.length/2), tl.length-1].forEach(i=>{
+    if(tl[i]) g.fillText(fmtDur(tl[i].t), x(i), H-4);
+  });
+  $('#tlHint').textContent=(tl[0]?.step||1)>1?'每 '+tl[0].step+' 秒聚合':'按秒聚合';
+  $('#tlRange').textContent = fmtDur(tl[0].t) + ' → ' + fmtDur(tl[tl.length-1].t);
+  if($('#timelineModal').classList.contains('open')) requestAnimationFrame(renderTimelineDetail);
+}
+
+/* ── 日志密度详情：堆叠柱状图 + 悬停精确值 ─────────────────────────── */
+function selectedTimeline(){
+  const full=state.timeline, max=full.length-1;
+  if(max<0) return [];
+  if(state.timelineFollow || state.timelineEnd==null || state.timelineEnd>max) state.timelineEnd=max;
+  state.timelineStart=Math.max(0,Math.min(state.timelineStart,max));
+  state.timelineEnd=Math.max(0,Math.min(state.timelineEnd,max));
+  if(state.timelineStart>state.timelineEnd) state.timelineStart=state.timelineEnd;
+  const start=$('#tlRangeStart'), end=$('#tlRangeEnd'), fill=$('#tlRangeFill');
+  start.max=max; end.max=max; start.value=state.timelineStart; end.value=state.timelineEnd;
+  const left=max ? state.timelineStart/max*100 : 0;
+  const width=max ? (state.timelineEnd-state.timelineStart)/max*100 : 100;
+  fill.style.left=left+'%'; fill.style.width=width+'%';
+  const slice=full.slice(state.timelineStart,state.timelineEnd+1);
+  $('#tlRangeLabel').textContent=fmtDur(slice[0].t)+' → '+fmtDur(slice.at(-1).t);
+  return slice;
+}
+function updateTimelineDetailSummary(tl){
+  const sum=key=>tl.reduce((n,d)=>n+(d[key]||0),0);
+  const max=Math.max(...tl.map(d=>(d.I||0)+(d.W||0)+(d.E||0)));
+  $('#tlInfoTotal').textContent=sum('I').toLocaleString();
+  $('#tlWarnTotal').textContent=sum('W').toLocaleString();
+  $('#tlErrorTotal').textContent=sum('E').toLocaleString();
+  $('#timelineMeta').textContent=fmtDur(tl[0].t)+' → '+fmtDur(tl.at(-1).t);
+  $('#tlDetailHint').textContent=tl.length+' 段 · 峰值 '+max+' 行';
+}
+function openTimelineDetail(){
+  const tl=state.timeline;
+  if(!tl.length) return;
+  playUiSound('open');
+  state.timelineStart=0;state.timelineEnd=tl.length-1;state.timelineFollow=true;$('#tlFollow').checked=true;
+  state.timelineHover=-1;
+  $('#timelineModal').classList.add('open');
+  $('#timelineModal').setAttribute('aria-hidden','false');
+  requestAnimationFrame(renderTimelineDetail);
+}
+function closeTimelineDetail(){
+  state.timelineHover=-1;
+  $('#timelineModal').classList.remove('open');
+  $('#timelineModal').setAttribute('aria-hidden','true');
+  $('#tlTooltip').style.display='none';
+}
+function renderTimelineDetail(){
+  const full=state.timeline, cv=$('#timelineDetailCanvas'), box=cv.parentElement;
+  if(!full.length || !$('#timelineModal').classList.contains('open')) return;
+  const tl=selectedTimeline();
+  if(!tl.length) return;
+  if(state.timelineHover>=tl.length) state.timelineHover=-1;
+  updateTimelineDetailSummary(tl);
+  const dpr=window.devicePixelRatio||1;
+  const W=Math.max(240,box.clientWidth), H=Math.max(230,box.clientHeight);
+  cv.width=W*dpr;cv.height=H*dpr;
+  const g=cv.getContext('2d');g.scale(dpr,dpr);g.clearRect(0,0,W,H);
+  const pad={l:58,r:20,t:18,b:42}, plotW=W-pad.l-pad.r, plotH=H-pad.t-pad.b;
+  const maxV=Math.max(1,...tl.map(d=>(d.I||0)+(d.W||0)+(d.E||0)));
+  const x=i=>pad.l+(i/(tl.length-1||1))*plotW;
+  const y=v=>pad.t+plotH-(v/maxV)*plotH;
+  g.font='11px monospace';g.lineWidth=1;
+  for(let i=0;i<=4;i++){
+    const yy=pad.t+plotH*i/4;
+    g.strokeStyle='rgba(120,200,170,.13)';g.beginPath();g.moveTo(pad.l,yy);g.lineTo(W-pad.r,yy);g.stroke();
+    g.fillStyle='#91aaa1';g.textAlign='right';g.fillText(Math.round(maxV*(1-i/4)),pad.l-8,yy+4);
+  }
+  const barW=Math.max(1,Math.min(10,plotW/tl.length*.72));
+  tl.forEach((d,i)=>{
+    const xx=x(i)-barW/2, info=d.I||0,warn=d.W||0,error=d.E||0;
+    let base=0;
+    [[info,'rgba(60,230,139,.78)'],[warn,'rgba(255,176,46,.9)'],[error,'rgba(255,77,77,.95)']].forEach(([v,color])=>{
+      if(!v)return;const top=base+v;g.fillStyle=color;g.fillRect(xx,y(top),barW,y(base)-y(top));base=top;
+    });
+  });
+  g.strokeStyle='rgba(120,200,170,.32)';g.beginPath();g.moveTo(pad.l,pad.t);g.lineTo(pad.l,H-pad.b);g.lineTo(W-pad.r,H-pad.b);g.stroke();
+  for(let i=0;i<=5;i++){
+    const idx=Math.round((tl.length-1)*i/5), xx=x(idx);
+    if(i>0 && idx===Math.round((tl.length-1)*(i-1)/5))continue;
+    g.strokeStyle='rgba(120,200,170,.14)';g.beginPath();g.moveTo(xx,pad.t);g.lineTo(xx,H-pad.b);g.stroke();
+    g.fillStyle='#91aaa1';g.textAlign='center';g.fillText(fmtDur(tl[idx].t),xx,H-16);
+  }
+  if(state.timelineHover>=0 && tl[state.timelineHover]){
+    const xx=x(state.timelineHover);g.strokeStyle='rgba(207,232,221,.75)';g.lineWidth=1;
+    g.beginPath();g.moveTo(xx,pad.t);g.lineTo(xx,H-pad.b);g.stroke();
+  }
+  g.fillStyle='#91aaa1';g.textAlign='center';g.fillText('日志时间',W/2,H-3);
+}
+
+/* ── 大棚卡片 ───────────────────────────────────────────────────────── */
+function renderZones(zones){
+  const box = $('#zoneGrid');
+  const ids=Object.keys(zones).sort();state.lastZones=zones;
+  $('#zoneCnt').textContent=ids.length+' 个设备';
+  if(state.envZone && !zones[state.envZone])closeEnvDetail();
+  const signature=JSON.stringify(ids.map(z=>[z,zones[z].name]));
+  if(!ids.length){state.zoneSig=null;box.innerHTML='<div class="empty">无设备数据</div>';return;}
+  if(signature!==state.zoneSig){state.zoneSig=signature;
+  box.innerHTML = ids.map(z=>`
+    <div class="zcard" id="zcard_${z}" role="button" tabindex="0" title="查看 ${z} 棚环境详情">
+      <div class="zh"><span class="zz">${z}</span><span class="zn">${escHtml(zones[z].name)}</span></div>
+      <div class="zchart-shell"><canvas id="zc_${z}" data-zone="${z}"></canvas></div>
+      <div class="zrow"><span>温度</span><span id="zt_${z}" style="color:var(--amber)">–</span></div>
+      <div class="zrow"><span>湿度</span><span id="zh_${z}" style="color:var(--cyan)">–</span></div>
+      <div class="zrow"><span>光照</span><span id="zl_${z}" style="color:var(--phosphor)">–</span></div>
+    </div>`).join('')+(ids.length===1?'<div class="zblank" aria-hidden="true"></div>':'');
+    box.scrollTop=0;
+  }
+  ids.forEach(z=>{
+    drawZone(z, zones[z]);
+    const card=$('#zcard_'+z);
+    card.onclick=()=>openEnvDetail(z,state.lastZones[z]);
+    card.onkeydown=e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); openEnvDetail(z,state.lastZones[z]); } };
+  });
+  if(state.envZone && zones[state.envZone]) renderEnvDetail(state.envZone,zones[state.envZone]);
+}
+
+function drawZone(z, d){
+  const cv = document.getElementById('zc_'+z); if(!cv) return;
+  const dpr = window.devicePixelRatio||1;
+  const W=Math.max(1,cv.parentElement.clientWidth),H=Math.max(1,cv.parentElement.clientHeight);
+  cv.width=W*dpr; cv.height=H*dpr; cv.style.width=W+'px'; cv.style.height=H+'px';
+  const g=cv.getContext('2d'); g.scale(dpr,dpr); g.clearRect(0,0,W,H);
+
+  const draw=(arr,color)=>{
+    const v = arr.filter(x=>x!=null); if(v.length<2) return;
+    const lo=Math.min(...v), hi=Math.max(...v), span=(hi-lo)||1;
+    g.beginPath();
+    arr.forEach((val,i)=>{
+      if(val==null) return;
+      const px = i/(arr.length-1)*W;
+      const py = H-2 - ((val-lo)/span)*(H-5);
+      i===0?g.moveTo(px,py):g.lineTo(px,py);
+    });
+    g.strokeStyle=color; g.lineWidth=1.3; g.stroke();
+  };
+  draw(d.temp,'rgba(255,176,46,.9)');
+  draw(d.humi,'rgba(70,200,216,.75)');
+
+  const last = a => { for(let i=a.length-1;i>=0;i--) if(a[i]!=null) return a[i]; return null; };
+  const t=last(d.temp), h=last(d.humi), l=last(d.light);
+  $('#zt_'+z).textContent = t!=null ? t.toFixed(1)+'℃' : '–';
+  $('#zh_'+z).textContent = h!=null ? h.toFixed(1)+'%' : '–';
+  $('#zl_'+z).textContent = l!=null ? l : '–';
+}
+
+/* ── 大棚环境详情：双 Y 轴温湿曲线 ─────────────────────────────────── */
+function lastValue(a){
+  for(let i=a.length-1;i>=0;i--) if(a[i]!=null) return a[i];
+  return null;
+}
+function openEnvDetail(z,d){
+  if(!d)return;state.envFollow=true;$('#envFollow').checked=true;
+  playUiSound('open');
+  state.envZone=z;
+  state.envStart=0;
+  state.envEnd=Math.max(0,(d.t||[]).length-1);
+  $('#envModal').classList.add('open');
+  $('#envModal').setAttribute('aria-hidden','false');
+  renderEnvDetail(z,d);
+}
+function closeEnvDetail(){
+  state.envZone='';
+  state.envData=null;
+  $('#envModal').classList.remove('open');
+  $('#envModal').setAttribute('aria-hidden','true');
+}
+function selectedEnvData(){
+  const full=state.envData;
+  if(!full || !(full.t||[]).length) return null;
+  const max=full.t.length-1;
+  if(state.envFollow || state.envEnd==null || state.envEnd>max) state.envEnd=max;
+  state.envStart=Math.max(0,Math.min(state.envStart,max));
+  state.envEnd=Math.max(0,Math.min(state.envEnd,max));
+  if(state.envStart>state.envEnd) state.envStart=state.envEnd;
+  const start=$('#envRangeStart'), end=$('#envRangeEnd'), fill=$('#envRangeFill');
+  start.max=max; end.max=max; start.value=state.envStart; end.value=state.envEnd;
+  const left=max ? state.envStart/max*100 : 0;
+  const width=max ? (state.envEnd-state.envStart)/max*100 : 100;
+  fill.style.left=left+'%'; fill.style.width=width+'%';
+  const cut=(a=[])=>a.slice(state.envStart,state.envEnd+1);
+  const data={...full,t:cut(full.t),temp:cut(full.temp),humi:cut(full.humi),light:cut(full.light)};
+  $('#envRangeLabel').textContent=fmtDur(data.t[0])+' → '+fmtDur(data.t.at(-1));
+  return data;
+}
+function updateEnvSummary(d){
+  const temp=lastValue(d.temp), humi=lastValue(d.humi), light=lastValue(d.light);
+  $('#envTemp').textContent=temp==null?'–':temp.toFixed(1)+' °C';
+  $('#envHumi').textContent=humi==null?'–':humi.toFixed(1)+' %';
+  $('#envLight').textContent=light==null?'–':light;
+  const first=d.t[0], last=d.t.at(-1);
+  $('#envSamples').textContent=d.t.length+' 个采样点 · '+fmtDur(first)+' → '+fmtDur(last);
+}
+function renderEnvDetail(z,d){
+  state.envData=d;
+  $('#envTitle').textContent = z+' 棚 · 环境趋势';
+  $('#envMeta').textContent = d.name || '';
+  const selected=selectedEnvData();
+  if(!selected) return;
+  updateEnvSummary(selected);
+  if($('#envModal').classList.contains('open')) requestAnimationFrame(()=>renderEnvChart(selected));
+}
+function renderEnvChart(d){
+  const cv=$('#envChart'), box=cv.parentElement;
+  const dpr=window.devicePixelRatio||1;
+  const W=Math.max(240,box.clientWidth), H=Math.max(220,box.clientHeight);
+  cv.width=W*dpr; cv.height=H*dpr;
+  const g=cv.getContext('2d'); g.scale(dpr,dpr); g.clearRect(0,0,W,H);
+  const ts=d.t||[], temp=d.temp||[], humi=d.humi||[];
+  if(!ts.length) return;
+  const pad={l:62,r:62,t:22,b:42}, plotW=W-pad.l-pad.r, plotH=H-pad.t-pad.b;
+  const bounds=a=>{
+    const v=a.filter(Number.isFinite);if(!v.length)return [0,1];const lo=Math.min(...v),hi=Math.max(...v);
+    const edge=Math.max((hi-lo)*.16,.25); return [lo-edge,hi+edge];
+  };
+  const [tLo,tHi]=bounds(temp), [hLo,hHi]=bounds(humi);
+  const x=i=>pad.l+(i/(ts.length-1||1))*plotW;
+  const yT=v=>pad.t+plotH-((v-tLo)/(tHi-tLo))*plotH;
+  const yH=v=>pad.t+plotH-((v-hLo)/(hHi-hLo))*plotH;
+
+  // 网格与双纵轴刻度
+  g.lineWidth=1; g.font='11px monospace';
+  for(let i=0;i<=4;i++){
+    const yy=pad.t+plotH*i/4, frac=1-i/4;
+    g.strokeStyle='rgba(120,200,170,.13)'; g.beginPath(); g.moveTo(pad.l,yy); g.lineTo(W-pad.r,yy); g.stroke();
+    g.fillStyle='#ffb02e'; g.textAlign='right'; g.fillText((tLo+(tHi-tLo)*frac).toFixed(1),pad.l-8,yy+4);
+    g.fillStyle='#46c8d8'; g.textAlign='left'; g.fillText((hLo+(hHi-hLo)*frac).toFixed(1),W-pad.r+8,yy+4);
+  }
+  g.strokeStyle='rgba(120,200,170,.3)';
+  g.beginPath(); g.moveTo(pad.l,pad.t); g.lineTo(pad.l,H-pad.b); g.lineTo(W-pad.r,H-pad.b); g.lineTo(W-pad.r,pad.t); g.stroke();
+  for(let i=0;i<=4;i++){
+    const idx=Math.round((ts.length-1)*i/4), xx=x(idx);
+    if(i>0 && idx===Math.round((ts.length-1)*(i-1)/4))continue;
+    g.strokeStyle='rgba(120,200,170,.16)'; g.beginPath(); g.moveTo(xx,pad.t); g.lineTo(xx,H-pad.b); g.stroke();
+    g.fillStyle='#91aaa1'; g.textAlign='center'; g.fillText(fmtDur(ts[idx]),xx,H-16);
+  }
+  g.fillStyle='#91aaa1'; g.textAlign='center'; g.fillText('采样时间',W/2,H-3);
+  const plot=(arr,y,color)=>{
+    g.beginPath(); let drawing=false;
+    arr.forEach((value,i)=>{
+      if(value==null){drawing=false;return;}
+      if(!drawing){g.moveTo(x(i),y(value));drawing=true;}else g.lineTo(x(i),y(value));
+    });
+    g.strokeStyle=color; g.lineWidth=2; g.stroke();
+    const last=lastValue(arr); if(last!=null){
+      const i=arr.lastIndexOf(last); g.fillStyle=color; g.beginPath(); g.arc(x(i),y(last),3.5,0,Math.PI*2); g.fill();
+    }
+  };
+  plot(temp,yT,'#ffb02e'); plot(humi,yH,'#46c8d8');
+}
+
+/* ── 日志流 ─────────────────────────────────────────────────────────── */
+function logMatches(r){
+  const f = state.filter;
+  const ord = {D:0,I:1,W:2,E:3,F:4};
+  /* ★ 顶栏的设备选择优先：选了某个棚就只看这个棚的日志。
+     注意 z=- 的日志（健康检查、启动）不属于任何单个棚，
+     选了具体设备时会被过滤掉 —— 这是对的，它们不是"这个设备"的日志。 */
+  if(state.zone && r.zone !== state.zone) return false;
+  if(f.level && ord[r.level] < ord[f.level]) return false;
+  if(f.zone && r.zone !== f.zone) return false;
+  if(f.tag && r.tag !== f.tag) return false;
+  if(f.q){ try{ if(!new RegExp(f.q,'i').test(r.raw)) return false; }catch(e){ return false; } }
+  return true;
+}
+function logLineHTML(r){
+  const kv = Object.entries(r.physical||{})
+    .filter(([k])=>!['seq','fault','code','state','retry','miss','queue','rssi','thresh'].includes(k))
+    .map(([k,v])=>`<span class="kv">${k}=${v}</span>`).join(' ');
+  const pill = r.fault ? `<span class="faultpill">${r.fault}</span>` : '';
+  const zone = r.zone ? `<span class="zz">${r.zone}</span>` : '';
+  const detail = r.detail ? `<span style="color:var(--ink-dim)">${r.detail}</span>` : '';
+  const tail = [pill, zone, kv, detail].filter(Boolean).join(' ') || r.raw.split(': ').slice(1).join(': ');
+  return `<div class="logline lv-${r.level}">
+    <span class="t">${fmtTs(r.ts)}</span>
+    <span class="lv">${r.level}</span>
+    <span class="dm">${r.domain}</span>
+    <span class="tg" title="${escHtml(r.tag)}">${escHtml(r.tag)}</span>
+    <span class="ms">${tail}</span>
+  </div>`;
+}
+function startPlayback(){
+  const stream = $('#stream');
+  stream.innerHTML = '';
+  if(state.timer) clearInterval(state.timer);
+  state.timer = setInterval(()=>{
+    const shown = stream.querySelectorAll('.logline').length;
+    let added=0,examined=0;
+    while(!state.replayCleared && state.records.length && examined<state.records.length && added<3){
+      if(state.cursor>=state.records.length)state.cursor=0;examined++;
+      const r = state.records[state.cursor++];
+      if(logMatches(r)){ stream.insertAdjacentHTML('beforeend', logLineHTML(r)); added++; }
+
+    }
+    // 只保留最近 400 行，避免 DOM 膨胀
+    while(stream.querySelectorAll('.logline').length > 400) stream.removeChild(stream.firstChild);
+    if(state.followLogs)stream.scrollTop=stream.scrollHeight;
+    $('#streamCnt').textContent = state.cursor + ' / ' + state.records.length + ' 行';
+  }, 130);
+}
+let layoutFrame=null;
+function relayout(){
+  if(layoutFrame!==null)return;
+  layoutFrame=requestAnimationFrame(()=>{
+    layoutFrame=null;renderTimeline(state.timeline);
+    Object.entries(state.lastZones).forEach(([z,d])=>drawZone(z,d));
+    if(state.envZone && state.lastZones[state.envZone])renderEnvDetail(state.envZone,state.lastZones[state.envZone]);
+  });
+}
+window.addEventListener('resize', relayout);
+
+/* ── 可拖拽三栏 ────────────────────────────────────────────────────────
+   只改变左右列的像素宽度；中列始终接收全部剩余空间，避免压缩日志流。
+   拖动结果保存在当前浏览器，刷新不会丢。 */
+const layout = { left:310, right:350, minSide:240, minCenter:460 };
+const layoutKey = 'agri-ops-layout-v1';
+function fitLayout(left=layout.left, right=layout.right){
+  const grid = $('#workspaceGrid');
+  if(!grid || window.innerWidth <= 1280) return;
+  const usable = grid.clientWidth - 24; // 两个 12px 分隔条
+  const maxSides = Math.max(layout.minSide * 2, usable - layout.minCenter);
+  let l = Math.max(layout.minSide, Math.round(left));
+  let r = Math.max(layout.minSide, Math.round(right));
+  if(l + r > maxSides){
+    const excess = l + r - maxSides;
+    if(l >= r) l = Math.max(layout.minSide, l - excess);
+    else r = Math.max(layout.minSide, r - excess);
+  }
+  layout.left=l; layout.right=r;
+  document.documentElement.style.setProperty('--left-col', l+'px');
+  document.documentElement.style.setProperty('--right-col', r+'px');
+}
+function saveLayout(){
+  try{localStorage.setItem(layoutKey,JSON.stringify({left:layout.left,right:layout.right}));}catch(e){}
+}
+function loadLayout(){
+  try{
+    const saved = JSON.parse(localStorage.getItem(layoutKey) || '{}');
+    if(Number.isFinite(saved.left)) layout.left=saved.left;
+    if(Number.isFinite(saved.right)) layout.right=saved.right;
+  }catch(e){}
+  fitLayout();
+}
+function initSplitters(){
+  const grid = $('#workspaceGrid');
+  if(!grid) return;
+  const drag = (ev, side)=>{
+    if(window.innerWidth <= 1280) return;
+    ev.preventDefault();
+    const startX=ev.clientX, startLeft=layout.left, startRight=layout.right;
+    const handle=ev.currentTarget;
+    handle.classList.add('dragging'); document.body.classList.add('resizing');
+    const move = e=>{
+      const delta=e.clientX-startX;
+      if(side==='left') fitLayout(startLeft+delta,startRight);
+      else fitLayout(startLeft,startRight-delta);
+      relayout();
+    };
+    const end = ()=>{
+      handle.classList.remove('dragging'); document.body.classList.remove('resizing');
+      window.removeEventListener('pointermove',move); window.removeEventListener('pointerup',end);
+      saveLayout(); relayout();
+    };
+    window.addEventListener('pointermove',move); window.addEventListener('pointerup',end,{once:true});
+  };
+  document.querySelectorAll('[data-split]').forEach(handle=>{
+    handle.addEventListener('pointerdown',e=>drag(e,handle.dataset.split));
+    handle.addEventListener('keydown',e=>{
+      const step=e.shiftKey?40:16;
+      if(e.key!=='ArrowLeft' && e.key!=='ArrowRight') return;
+      e.preventDefault();
+      const delta=e.key==='ArrowLeft'?-step:step;
+      if(handle.dataset.split==='left') fitLayout(layout.left+delta,layout.right);
+      else fitLayout(layout.left,layout.right-delta);
+      saveLayout(); relayout();
+    });
+  });
+  $('#layoutReset').onclick=()=>{
+    layout.left=310; layout.right=350; fitLayout(); saveLayout(); relayout();
+  };
+  const observer=new ResizeObserver(()=>{fitLayout();relayout();});
+  observer.observe(grid);observer.observe($('#zoneGrid').parentElement);
+  loadLayout();
+}
+initSplitters();
+
+/* ── 过滤器交互 ─────────────────────────────────────────────────────── */
+/* 筛选时重新读取历史；清空按钮单独保留增量游标。 */
+function resetStream(){
+  state.streamVersion++;state.cursor = 0;state.replayCleared=false;
+  if(state.mode === 'live') state.liveCursor = 0;
+  $('#stream').innerHTML = '';
+}
+document.querySelectorAll('[data-lv]').forEach(b=>{
+  b.onclick = ()=>{
+    document.querySelectorAll('[data-lv]').forEach(x=>x.classList.remove('on'));
+    b.classList.add('on');
+    state.filter.level = b.dataset.lv;
+    resetStream();
+  };
+});
+$('#fZone').onchange = e=>{ state.filter.zone = e.target.value; resetStream(); };
+$('#fTag').onchange  = e=>{ state.filter.tag  = e.target.value; resetStream(); };
+let qT=null;
+$('#fQ').oninput = e=>{
+  clearTimeout(qT);
+  qT = setTimeout(()=>{ state.filter.q = e.target.value.trim(); resetStream(); }, 300);
+};
+$('#btnClr').onclick=()=>{
+  state.streamVersion++;$('#stream').innerHTML='';
+  if(state.mode!=='live'){state.cursor=state.records.length;state.replayCleared=true;}
+};
+function setLogFollow(on){
+  state.followLogs=on;$('#btnFollow').classList.toggle('on',on);$('#btnFollow').setAttribute('aria-pressed',String(on));
+  $('#btnFollow').textContent=on?'跟随最新':'已暂停跟随';
+  if(on)$('#stream').scrollTop=$('#stream').scrollHeight;
+}
+$('#btnFollow').onclick=()=>setLogFollow(!state.followLogs);
+$('#stream').addEventListener('scroll',()=>{
+  const el=$('#stream'),nearBottom=el.scrollHeight-el.scrollTop-el.clientHeight<32;
+  if(state.followLogs && !nearBottom)setLogFollow(false);
+});
+
+/* 设备端模式：读 /api/meta 的 device_mode（来自固件 AgriMode 日志） */
+function renderDeviceMode(dm){
+  const box = $('#devMode');
+  if(!box || !dm) return;
+  if(!dm.known){
+    box.className = 'devmode';
+    $('#devModeTxt').textContent = '设备模式 未知';
+    return;
+  }
+  box.className = 'devmode ' + (dm.injecting ? 'inject' : 'real');
+  $('#devModeTxt').textContent = '设备模式 ' + dm.label;
+  box.title = dm.injecting
+    ? '设备端【正在注入故障】—— 日志里的 F1001/F1004/F3005 等是主动注入的，\n'
+      + '用来验证分析链路。按板子上的 KEY 按键可切回"纯真实数据"。\n'
+      + '注入的故障带设备号 z=A，真实硬件故障是 z=-。'
+    : '设备端【纯真实数据】—— 只有真实传感器读数（SHT20 温湿度 + AP3216C 光照），\n'
+      + '没有任何注入的故障日志。按板子上的 KEY 按键可开启故障注入。';
+}
+
+/* 距今多久：报告列表上直接显示"3 分钟前"，一眼看出新旧 */
+function fmtAge(s){
+  if(s == null) return '';
+  s = Math.round(s);
+  if(s < 60) return s + ' 秒前';
+  if(s < 3600) return Math.floor(s/60) + ' 分钟前';
+  if(s < 86400) return Math.floor(s/3600) + ' 小时前';
+  return Math.floor(s/86400) + ' 天前';
+}
+
+/* ── 报告 ───────────────────────────────────────────────────────────── */
+async function renderReports(rawList){
+  const box = $('#repList');
+  const all = rawList || await api('/api/reports');
+  state.repAll = all;
+  const list = all.filter(r=>r.source_kind==='live');
+  $('#repCnt').textContent = list.length + ' 份';
+
+  if(!list.length){
+    box.innerHTML = '<div class="empty">暂无设备报告<br><br>连接设备并接收到日志后，点击「生成根因报告」。</div>';
+    return;
+  }
+  box.innerHTML = list.map(r=>`
+    <div class="rep" data-name="${r.name}">
+      <div class="rn" title="${r.name}">${r.name.replace(/\.md$/,'')}</div>
+      <div class="rm">
+        <span class="src ${r.source_kind}">${r.source||r.dir}</span>
+        <span title="${r.mtime} 生成">${fmtAge(r.age_s)}</span>
+        <span>${r.kb} KB</span>
+      </div>
+    </div>`).join('');
+  box.querySelectorAll('.rep').forEach(el=>{
+    el.onclick = async ()=>{
+      box.querySelectorAll('.rep').forEach(x=>x.classList.remove('sel'));
+      el.classList.add('sel');
+      const d = await api('/api/report?name=' + encodeURIComponent(el.dataset.name));
+      $('#readerTitle').textContent = d.name;
+      $('#readerBody').innerHTML = d.error ? d.error : md2html(d.markdown);
+      $('#reader').classList.add('open');
+    };
+  });
+}
+
+/* ── 对当前实时数据生成根因报告 ─────────────────────────────────────── */
+function setAnState(kind, text){
+  const b = $('#btnAnalyze');
+  b.className = 'btn an' + (kind ? ' ' + kind : '');
+  b.textContent = text;
+  b.disabled = (kind === 'busy');
+}
+function showReportDialog(message, hint=''){
+  $('#reportDialogMessage').textContent=message;
+  $('#reportDialogHint').textContent=hint;
+  $('#reportDialogFiles').replaceChildren();
+  $('#reportDialog').classList.add('open');
+  $('#reportDialog').setAttribute('aria-hidden','false');
+}
+function closeReportDialog(){
+  $('#reportDialog').classList.remove('open');
+  $('#reportDialog').setAttribute('aria-hidden','true');
+}
+async function saveGeneratedReport(name, button){
+  button.disabled=true;
+  try{
+    // 保存对话框必须直接由用户点击触发，不能先等待网络请求。
+    let handle=null;
+    if(window.showSaveFilePicker){
+      handle=await window.showSaveFilePicker({suggestedName:name,types:[{description:'Markdown 报告',accept:{'text/markdown':['.md']}}]});
+    }
+    const report=await api('/api/report?name='+encodeURIComponent(name));
+    if(!report.markdown)throw new Error(report.error||'报告内容为空');
+    if(handle){
+      const writable=await handle.createWritable();
+      await writable.write(report.markdown);
+      await writable.close();
+      $('#reportDialogHint').textContent='保存成功：'+name;
+    }else{
+      const url=URL.createObjectURL(new Blob([report.markdown],{type:'text/markdown;charset=utf-8'}));
+      const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),60000);
+      $('#reportDialogHint').textContent='已发起下载；保存位置由浏览器下载设置决定。';
+    }
+  }catch(e){
+    if(e.name==='AbortError')$('#reportDialogHint').textContent='已取消保存，可再次点击保存。';
+    else $('#reportDialogHint').textContent='保存失败：'+e.message+'。请重试。';
+  }finally{button.disabled=false;}
+}
+function showGeneratedReports(names, scope){
+  showReportDialog('生成成功：已为【'+scope+'】生成 '+names.length+' 份报告。',
+    '报告已保存在项目中。点击“另存为”可选择电脑上的位置；如浏览器不支持选择位置，将使用浏览器下载设置。');
+  const files=$('#reportDialogFiles');
+  names.forEach(name=>{
+    const row=document.createElement('div');row.className='report-file';
+    const label=document.createElement('span');label.textContent=name;
+    const button=document.createElement('button');button.type='button';button.className='btn';button.textContent='另存为';
+    button.onclick=()=>saveGeneratedReport(name,button);
+    row.append(label,button);files.appendChild(row);
+  });
+}
+async function runAnalyze(){
+  if(state.analyzeBusy){showReportDialog('报告正在生成，请稍候。','关闭窗口不会中断后台分析。');return;}
+  if(state.mode!=='live' || state.isSim){
+    showReportDialog('无法生成设备报告','请先连接设备，以实时模式启动项目并接收到设备日志后重试。当前回放或模拟数据不能用于生成设备报告。');
+    return;
+  }
+  state.analyzeBusy=true;
+  const scope=state.zone?(state.zone+' 棚'):'全部设备';setAnState('busy','分析中…');
+  showReportDialog('正在分析【'+scope+'】的设备日志…','关闭窗口不会中断后台分析。');
+  try{
+    const useLLM=$('#aiAnalyzeToggle')?.checked!==false;
+    state.useLLM=useLLM;
+    const r=await api(ZQ('/api/analyze?max=2'+(useLLM?'':'&no_llm=1')));
+    if(!r.started)throw new Error(r.reason||'未能启动');
+    const started=Date.now();let failures=0;
+    while(true){
+      await new Promise(resolve=>setTimeout(resolve,1500));
+      if(Date.now()-started>180000)throw new Error('等待结果超时，后台任务可能仍在运行，请稍后查看报告列表。');
+      let st;
+      try{st=await api('/api/analyze?action=status');failures=0;}
+      catch(e){if(++failures>=3)throw new Error('与分析服务的连接中断，请恢复连接后查看报告列表。');continue;}
+      if(st.running){
+        const seconds=Math.round((Date.now()-started)/1000);
+        setAnState('busy',(useLLM?'AI分析中 ':'规则分析中 ')+seconds+'s');
+        $('#reportDialogMessage').textContent='正在分析【'+scope+'】的设备日志… 已用时 '+seconds+' 秒';
+        continue;
+      }
+      if(st.error)throw new Error(st.error);
+      const names=Array.isArray(st.reports)?st.reports.filter(Boolean):[];
+      if(!names.length)throw new Error('分析已结束，但没有生成报告。请检查设备日志和后台分析记录。');
+      try{await renderReports(await api('/api/reports'));}catch(e){/* 不影响已生成报告的保存 */}
+      showGeneratedReports(names,scope);break;
+    }
+  }catch(e){showReportDialog('报告生成未完成',e.message);}
+  finally{state.analyzeBusy=false;setAnState('','生成根因报告');}
+}
+$('#reportDialogClose').onclick=closeReportDialog;
+$('#reportDialog').onclick=e=>{if(e.target.id==='reportDialog')closeReportDialog();};
+$('#btnAnalyze').onclick = runAnalyze;
+$('#aiAnalyzeToggle').onchange = updateAIHint;
+updateAIHint();
+
+/* ── 强制重连 ───────────────────────────────────────────────────────
+   为什么需要这个按钮：采集子进程自带断线重连，但它是**钉在一个端口号**上重试的。
+   板子拔了再插，Windows 很可能把它枚举成别的 COM 号（实测 COM3→COM4→COM5→COM3），
+   子进程还在死磕那个已经不存在的口 —— 现象就是"插回去了却接不上"。
+   这个按钮让后端把子进程连根拔掉、重新发现端口再开。 */
+function setRcState(kind, text){
+  const b = $('#btnReconnect');
+  if(!b) return;
+  b.className = 'btn rc' + (kind ? ' ' + kind : '');
+  b.textContent = text;
+  b.disabled = (kind === 'busy');
+}
+let rcBusy = false;
+async function forceReconnect(auto){
+  if(rcBusy)return;rcBusy=true;setRcState('busy',auto?'自动重连中…':'重连中…');
+  try{const r=await api('/api/live/reconnect');if(!r.ok)throw new Error(r.reason||'重连失败');await refreshPanels();}
+  catch(e){panelStatus('重新连接失败：'+e.message);}
+  finally{rcBusy=false;setRcState('','重新连接');}
+}
+$('#btnReconnect').onclick = ()=>forceReconnect(false);
+$('#soundToggle').onclick = ()=>setSoundEnabled(!state.soundEnabled);
+$('#alertStatus').onclick = openAlertCenter;
+
+/* ── 设备选择：切换后整块看板换视角 ─────────────────────────────────── */
+async function applyZone(zone){
+  state.zone=zone||'';state.panelVersion++;
+  $('#devSel').parentElement.classList.toggle('on',!!state.zone);
+  closeEnvDetail();closeTimelineDetail();resetStream();
+  state.lastZones={};state.timeline=[];relayout();
+  if(state.mode!=='live'){
+    const selected=state.zone;
+    try{const first=await api(ZQ('/api/logs?limit=2000'));if(selected===state.zone)state.records=first.items;}
+    catch(e){panelStatus('设备日志加载失败，请重试。');}
+  }
+  await refreshPanels();
+}
+$('#devSel').onchange = e=>applyZone(e.target.value);
+
+$('#tlFollow').onchange=e=>{state.timelineFollow=e.target.checked;renderTimelineDetail();};
+$('#envFollow').onchange=e=>{state.envFollow=e.target.checked;if(state.envData)renderEnvDetail(state.envZone,state.envData);};
+$('#readerClose').onclick = ()=> $('#reader').classList.remove('open');
+$('#envClose').onclick = closeEnvDetail;
+$('#timelineClose').onclick = closeTimelineDetail;
+$('#timelinePanel').onclick = openTimelineDetail;
+$('#timelinePanel').onkeydown = e=>{
+  if(e.key==='Enter'||e.key===' '){ e.preventDefault(); openTimelineDetail(); }
+};
+$('#tlRangeStart').oninput = e=>{
+  state.timelineFollow=false;$('#tlFollow').checked=false;
+  state.timelineStart=Number(e.target.value);
+  if(state.timelineStart>state.timelineEnd) state.timelineEnd=state.timelineStart;
+  state.timelineHover=-1; $('#tlTooltip').style.display='none'; renderTimelineDetail();
+};
+$('#tlRangeEnd').oninput = e=>{
+  state.timelineFollow=false;$('#tlFollow').checked=false;
+  state.timelineEnd=Number(e.target.value);
+  if(state.timelineEnd<state.timelineStart) state.timelineStart=state.timelineEnd;
+  state.timelineHover=-1; $('#tlTooltip').style.display='none'; renderTimelineDetail();
+};
+$('#envRangeStart').oninput = e=>{
+  state.envFollow=false;$('#envFollow').checked=false;
+  state.envStart=Number(e.target.value);
+  if(state.envStart>state.envEnd) state.envEnd=state.envStart;
+  const selected=selectedEnvData();
+  if(selected){ updateEnvSummary(selected); renderEnvChart(selected); }
+};
+$('#envRangeEnd').oninput = e=>{
+  state.envFollow=false;$('#envFollow').checked=false;
+  state.envEnd=Number(e.target.value);
+  if(state.envEnd<state.envStart) state.envStart=state.envEnd;
+  const selected=selectedEnvData();
+  if(selected){ updateEnvSummary(selected); renderEnvChart(selected); }
+};
+$('#timelineDetailCanvas').addEventListener('pointermove',e=>{
+  const tl=selectedTimeline(), cv=e.currentTarget, shell=cv.parentElement;
+  if(!tl.length) return;
+  const padL=58, plotW=cv.clientWidth-78;
+  const index=Math.max(0,Math.min(tl.length-1,Math.round((e.offsetX-padL)/plotW*(tl.length-1))));
+  if(state.timelineHover!==index){ state.timelineHover=index; renderTimelineDetail(); }
+  const d=tl[index], total=(d.I||0)+(d.W||0)+(d.E||0), tip=$('#tlTooltip');
+  tip.innerHTML='时间 '+fmtDur(d.t)+'<br>INFO '+(d.I||0)+'　WARN '+(d.W||0)+'　ERROR '+(d.E||0)+'<br>合计 '+total+' 行';
+  tip.style.left=Math.max(8,Math.min(shell.clientWidth-175,e.offsetX+12))+'px';
+  tip.style.top=Math.max(8,Math.min(shell.clientHeight-64,e.offsetY+12))+'px';
+  tip.style.display='block';
+});
+$('#timelineDetailCanvas').addEventListener('pointerleave',()=>{
+  state.timelineHover=-1; $('#tlTooltip').style.display='none'; renderTimelineDetail();
+});
+document.addEventListener('keydown', e=>{
+  if(e.key!=='Escape') return;
+  $('#reader').classList.remove('open');
+  closeEnvDetail();
+  closeTimelineDetail();
+});
+$('#reader').onclick = e=>{ if(e.target.id==='reader') $('#reader').classList.remove('open'); };
+$('#envModal').onclick = e=>{ if(e.target.id==='envModal') closeEnvDetail(); };
+$('#timelineModal').onclick = e=>{ if(e.target.id==='timelineModal') closeTimelineDetail(); };
+$('#alertClose').onclick = closeAlertCenter;
+$('#alertModal').onclick = e=>{ if(e.target.id==='alertModal') closeAlertCenter(); };
+</script>
+</body>
+</html>
